@@ -23,7 +23,7 @@ const DefaultCatalogTTL = 24 * time.Hour
 // catalogCacheVersion stamps the on-disk format. Bump it when
 // MergeLive's algorithm changes in a way the overlay fingerprint below
 // cannot detect — new alias rules, a different sort, added fallbacks.
-const catalogCacheVersion = 3
+const catalogCacheVersion = 4
 
 // cacheFile is one provider's catalog as written to disk.
 //
@@ -171,6 +171,12 @@ func (c *CatalogCache) Refresh(ctx context.Context, provider string, lister Mode
 	if err != nil {
 		return err
 	}
+	if pl, ok := lister.(PriceLister); ok {
+		// A failed price fetch leaves those models unpriced, as before.
+		if prices, err := pl.ListPrices(ctx); err == nil {
+			fillPrices(merged, prices)
+		}
+	}
 
 	c.mu.Lock()
 	c.models[provider] = merged
@@ -180,6 +186,46 @@ func (c *CatalogCache) Refresh(ctx context.Context, provider string, lister Mode
 
 	c.writeToDisk(provider, merged)
 	return nil
+}
+
+// PriceLister is a ModelLister that can also price models from another
+// source, for providers whose own list carries no prices.
+type PriceLister interface {
+	ListPrices(ctx context.Context) ([]Model, error)
+}
+
+// fillPrices sets each price field that models leaves nil from the
+// entry in prices with the same id, ignoring case, "." against "-", and
+// a dated snapshot suffix. models.json rates therefore win over prices.
+func fillPrices(models []Model, prices []Model) {
+	byKey := make(map[string]Model, len(prices))
+	for _, p := range prices {
+		byKey[priceKey(p.ID)] = p
+	}
+	for i := range models {
+		m := &models[i]
+		p, ok := byKey[priceKey(m.ID)]
+		if !ok {
+			continue
+		}
+		before := *m
+		m.CostPerMTokIn = firstNonNil(m.CostPerMTokIn, p.CostPerMTokIn)
+		m.CostPerMTokOut = firstNonNil(m.CostPerMTokOut, p.CostPerMTokOut)
+		m.CostPerMTokCacheRead = firstNonNil(m.CostPerMTokCacheRead, p.CostPerMTokCacheRead)
+		m.CostPerMTokCacheWrite = firstNonNil(m.CostPerMTokCacheWrite, p.CostPerMTokCacheWrite)
+		m.PricedAt = firstNonEmpty(m.PricedAt, p.PricedAt)
+		if *m != before {
+			m.PriceSource = p.PriceSource
+		}
+	}
+}
+
+// snapshotTail matches a dated snapshot suffix at the end of an id.
+var snapshotTail = regexp.MustCompile(`-(\d{8}|\d{4}-\d{2}-\d{2})$`)
+
+// priceKey maps claude-opus-4-7-20260101 and claude-opus-4.7 to one key.
+func priceKey(id string) string {
+	return strings.ReplaceAll(strings.ToLower(snapshotTail.ReplaceAllString(id, "")), ".", "-")
 }
 
 // RefreshIfStale is Refresh gated on the TTL. Returns false when the
@@ -240,12 +286,14 @@ func MergeLive(provider string, live []Model) ([]Model, error) {
 			}
 		}
 		merged := Model{
-			ID:             m.ID,
-			ContextTokens:  firstNonZero(m.ContextTokens, base.ContextTokens, defaultContextTokens),
-			Multimodal:     m.Multimodal || base.Multimodal,
-			CostPerMTokIn:  firstNonNil(m.CostPerMTokIn, base.CostPerMTokIn),
-			CostPerMTokOut: firstNonNil(m.CostPerMTokOut, base.CostPerMTokOut),
-			PricedAt:       firstNonEmpty(m.PricedAt, base.PricedAt),
+			ID:                    m.ID,
+			ContextTokens:         firstNonZero(m.ContextTokens, base.ContextTokens, defaultContextTokens),
+			Multimodal:            m.Multimodal || base.Multimodal,
+			CostPerMTokIn:         firstNonNil(m.CostPerMTokIn, base.CostPerMTokIn),
+			CostPerMTokOut:        firstNonNil(m.CostPerMTokOut, base.CostPerMTokOut),
+			CostPerMTokCacheRead:  firstNonNil(m.CostPerMTokCacheRead, base.CostPerMTokCacheRead),
+			CostPerMTokCacheWrite: firstNonNil(m.CostPerMTokCacheWrite, base.CostPerMTokCacheWrite),
+			PricedAt:              firstNonEmpty(m.PricedAt, base.PricedAt),
 		}
 		if r, ok := rank[baseID]; ok {
 			rankOf[m.ID] = r

@@ -15,7 +15,7 @@
 // `error` and `done` are both terminal: whichever arrives first
 // unsubscribes all three.
 
-import type { RetrievalHit, Usage } from './store';
+import type { Native, RetrievalHit, Usage } from './store';
 
 // StreamPayload is the union the Go side sends on the `:chunk` topic.
 // Chat runs use `kind: "text" | "thinking"`; agent runs add the tool and
@@ -50,6 +50,7 @@ export interface StreamActions {
   setStepHits(chatId: string, name: string, hits: RetrievalHit[]): void;
   updateStepResult(chatId: string, name: string, result: string, isError: boolean): void;
   setUsage(chatId: string, usage: Usage): void;
+  setNative(chatId: string, native: Native): void;
 }
 
 // routeChunk applies one `:chunk` payload to the target chat.
@@ -145,8 +146,9 @@ export function subscribeStream(
     teardown();
     h.onError(msg);
   });
-  h.on(topics[2], (payload: { usage: Usage | null }) => {
+  h.on(topics[2], (payload: { usage: Usage | null; native?: Native }) => {
     if (payload?.usage) h.actions.setUsage(chatId, payload.usage);
+    if (payload?.native) h.actions.setNative(chatId, payload.native);
     teardown();
     h.onDone();
   });

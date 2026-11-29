@@ -18,6 +18,8 @@
 // URLs/files. Those belong to the consumer binary.
 package core
 
+import "github.com/shakfu/margo/pkg/margo"
+
 // Role identifies the speaker of a Message in a conversation history.
 type Role string
 
@@ -31,6 +33,9 @@ const (
 type Message struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+	// Native is an assistant turn's provider payload, from the Done event or Response that
+	// produced it. A front-end stores it opaquely and sends it back with the turn.
+	Native *margo.Native `json:"native,omitempty"`
 }
 
 // Attachment is a binary payload accompanying the most recent user-role
@@ -55,20 +60,23 @@ type Options struct {
 
 // Usage is the timing/token report associated with a completed run.
 type Usage struct {
-	InputTokens  int   `json:"inputTokens"`
-	OutputTokens int   `json:"outputTokens"`
-	FirstTokenMs int64 `json:"firstTokenMs"`
-	TotalMs      int64 `json:"totalMs"`
+	InputTokens      int   `json:"inputTokens"`
+	OutputTokens     int   `json:"outputTokens"`
+	CacheReadTokens  int   `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens int   `json:"cacheWriteTokens,omitempty"`
+	FirstTokenMs     int64 `json:"firstTokenMs"`
+	TotalMs          int64 `json:"totalMs"`
 	// Cost is the provider-billed USD amount; nil when not reported.
 	Cost *float64 `json:"cost,omitempty"`
 }
 
 // Response is the non-streaming completion result.
 type Response struct {
-	Text     string `json:"text"`
-	Thinking string `json:"thinking"`
-	Model    string `json:"model"`
-	Usage    Usage  `json:"usage"`
+	Text     string        `json:"text"`
+	Thinking string        `json:"thinking"`
+	Model    string        `json:"model"`
+	Usage    Usage         `json:"usage"`
+	Native   *margo.Native `json:"native,omitempty"`
 }
 
 // EventKind discriminates Event variants emitted by Session.Stream and
@@ -120,6 +128,9 @@ type Event struct {
 
 	// Usage is set on Done events when the provider reported usage.
 	Usage *Usage
+
+	// Native is set on a plain chat's Done event; see Message.Native.
+	Native *margo.Native
 
 	// Err carries a structured error on EventError. When nil but Kind
 	// is EventError, Text holds the error message instead.

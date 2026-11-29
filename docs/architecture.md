@@ -36,7 +36,7 @@ If a future change wants to violate one of these rules, that's a sign the bounda
 
 The public-ish library shared by every other package.
 
-- `client.go` — `Client` interface: `Name()`, `Complete()`, `Stream()`. Three implementations live under `providers/`.
+- `client.go` — `Client` interface: `Name()`, `Complete()`, `Stream()`. `providers/` implements it.
 
 - `models.go` + `models.json` — the embedded model catalog (`Catalog`, `Model`). Single source of truth for the model picker, context-window budgets, and the multimodal allowlist; frontends consume it via the Wails-bound `ModelsCatalog()`.
 
@@ -44,47 +44,46 @@ The public-ish library shared by every other package.
 
 Tests: `models_test.go`, `docs_test.go`.
 
-### `pkg/margo/providers/{anthropic,openai,openrouter}`
+### `pkg/margo/providers`
 
-Each provider is a thin adapter from `margo.Request` → provider-native shape and provider stream → `margo.Chunk`. ~300 LoC each, similar layout. `openai` delegates to `openaicompat` (openai-go SDK); `openrouter` uses the OpenRouter Go SDK, which adds reasoning and the full model catalog:
+`Client` implements `margo.Client` and `margo.ModelLister` over an `llm.Provider` from [gilda](https://github.com/shakfu/gilda). gilda's adapters own the wire formats (Anthropic Messages, OpenAI Responses, OpenRouter chat), retries, stream resends and prompt caching. This package only translates types:
 
-- `Name()` returns the provider id (string keyed by `Session.clientFor`).
+- `margo.Request` → `llm.Request`: consecutive tool messages merge into one `llm.Tool` message; `RoleSystem` messages join `System`; `Thinking` maps to an effort level (below 4096 `low`, below 16384 `medium`, else `high`).
 
-- `buildParams(req)` translates `margo.Request` into the SDK's request object — model, system prompt, sampling, thinking budget, tool definitions, stop sequences.
+- Documents: Anthropic gets PDFs natively; other providers, and other document types, get text from `margo.ExtractTextFromDocument`.
 
-- `toAnthropicMessages` / `toSDKMessage` etc. translate `margo.Message` (with optional `Parts`) into multimodal content blocks.
+- `Stream` returns text and thinking deltas, then one `ChunkToolCall` per call, then a usage chunk. `Complete` collects it.
 
-- `Complete(ctx, req)` — non-streaming; returns `margo.Response`.
+- `margo.Native` carries an assistant turn's provider payload, encoded by the adapter's `llm.NativeCodec`. It rides on the usage chunk, through `core.Message` to the front-end, and back; `decode` drops one from another provider or one that fails to decode.
 
-- `Stream(ctx, req)` — returns `<-chan margo.Chunk`. Tool-call arguments arrive in JSON fragments across multiple stream frames and are reassembled before emission.
+- OpenRouter's `ListModels` reads its public list for prices, which `llm.Model` does not carry.
+- Anthropic and OpenAI clients implement `margo.PriceLister` from the same list. `CatalogCache.Refresh` uses it only for price fields `models.json` leaves unset.
 
-Tests use `httptest.NewServer` plus each SDK's base-URL override to replay fixtures without touching live APIs. The pattern is identical across providers; see `pkg/margo/providers/anthropic/anthropic_test.go` as the worked example.
+Tests drive gilda's `llm/mock` for translation and `llm/llmtest` for an end-to-end request through a real adapter.
 
 ### `pkg/margo/agent`
 
-Eino integration and agent runners.
+Agent runners on gilda's agent loop (`github.com/shakfu/gilda/agent`), and the built-in tools.
 
-- `adapter.go` — wraps a `margo.Client` as `eino.components/model.ToolCallingChatModel` so the rest of the Eino runtime works against any of our providers.
+- `runner.go` — the `Runner` interface and registry. `RunByType(runnerType, …)` dispatches; an empty type means ReAct. A runner takes an `agent.Model`, which `providers.Client` implements through `Loop`: it returns the `llm.Provider` and the request translated for it.
 
-- `runner.go` + `{adk,plan,workflow}_runner.go` — slash-command-selectable agent strategies, all built on Eino ADK. `RunByType(runnerType, …)` is the dispatcher; empty string defaults to ReAct.
+- `loop.go` — what every runner shares: `newRun` trims the history to the model's window and translates it; `agent` builds a gilda agent with the permission gate as its `Approve`; `forward` maps gilda events to `StepEvent`s and meters each response's usage; `finish` emits `StepDone` or `StepError`. A tool call returns at once on cancel, even if the tool ignores its context.
 
-  - **react** (`adk_runner.go`) — ReAct loop (default; what plain chat uses with tools).
+  - **react** (`react_runner.go`) — one gilda agent runs the tool loop.
 
-  - **plan** — plan-then-execute (planning phase + tool-using execution phase).
+  - **plan** (`plan_runner.go`) — a planner replies with numbered steps; one executor agent runs them with the run's tools, keeping its history; after each step a replanner replies "NEXT STEPS" with the remaining steps, or answers. Capped at 10 steps.
 
-  - **workflow** — sequential drafter → critic → refiner pipeline; each stage is its own `adk.ChatModelAgent` with a distinct system prompt and tool palette.
+  - **workflow** (`workflow_runner.go`) — drafter, critic, refiner, each its own gilda agent and system prompt. Only the drafter gets tools. The draft and critique show as thinking; the refiner's version is the reply. Later stages get earlier output as text in their prompt.
 
-- `adk_common.go` — `prepareRun` and `runADKAgent`, the setup and event loop all three runners share. The setup gives every agent one `Adapter` that trims each model call to the context budget and meters its usage and provider-billed cost, and installs the tool middleware (errors returned to the model as results, permission gate, cancellation). The loop bridges ADK events to `StepEvent`s and puts the metered total on `StepDone`.
+- `permission.go` — `PermissionGate`, `ReadOnlyTools` (names that skip the gate: `current_time`, `search_knowledge`) and `NoAlwaysApproveTools`.
 
-- `permission.go` — `WithPermissions` middleware. Wraps each tool's `InvokableRun` with a gate function; the gate emits a permission request and blocks on a `chan PermissionDecision`. `ReadOnlyTools` is a name allow-list of tools that bypass the gate (currently `current_time`, `search_knowledge`).
+- `budget.go` — `BudgetForModel` reads the context window via `margo.LookupModel` (live catalog first, embedded `models.json` second); `RewriteMargoForBudget` drops the oldest turns when a conversation is about to overflow, never orphaning a tool result. Uses characters/4 as a coarse token estimate (acknowledged inaccurate by ~20-40% on dense content; a real tokenizer is on the roadmap).
 
-- `budget.go` — `BudgetForModel` reads the context window via `margo.LookupModel` (live catalog first, embedded `models.json` second); `RewriteForBudget` / `RewriteMargoForBudget` drop the oldest turns when a conversation is about to overflow, never orphaning a tool result. Uses characters/4 as a coarse token estimate (acknowledged inaccurate by ~20-40% on dense content; a real tokenizer is on the roadmap).
+- `tools_*.go` — built-in tools (`current_time`, `web_fetch`, `search_knowledge`, `quarto_render`), each a gilda `tool.Tool` built from a `tool.Def` with a hand-written schema.
 
-- `tools_*.go` — built-in tools (`current_time`, `web_fetch`, `search_knowledge`, `quarto_render`). Each uses Eino's `toolutils.InferTool` to derive a JSON Schema from a Go struct.
+- `stream.go` — `StepEvent` types (`StepText`, `StepToolCall`, `StepToolStream`, `StepRetrieve`, `StepToolResult`, `StepDone`, `StepError`), and `PublishStep`, through which a tool emits events while it runs.
 
-- `stream.go` — `StepEvent` types (`StepText`, `StepToolCall`, `StepToolStream`, `StepRetrieve`, `StepToolResult`, `StepDone`, `StepError`) and the channel pumping.
-
-Tests are thorough here — every runner, the budget, the permission middleware, streaming, and each built-in tool has its own `_test.go`.
+Tests script gilda's `llm/mock` behind a real `providers.Client`, so every runner is tested end to end, along with the budget, the permission gate and each built-in tool.
 
 ### `pkg/margo/rag`
 
@@ -114,7 +113,7 @@ Hand-rolled Model Context Protocol client. The platform thesis's central bet.
 
 - `manager.go` — named registry. Loads `<UserConfigDir>/Margo/mcp.json` (Claude-Desktop-compatible shape) and starts every server eagerly + async. `Tools()` returns aggregated `NamespacedTool` values (`mcp:<server>:<tool>`) from every Ready server; `ToolsFor(workspaceID)` restricts them to servers in scope for that workspace.
 
-- `adapter.go` — wraps each MCP tool as `eino.tool.InvokableTool` so the agent runner equips them like any builtin.
+- `adapter.go` — wraps each MCP tool as a gilda `tool.Tool`. The provider sees `mcp__<server>__<tool>`, since tool names allow only letters, digits, `_` and `-`; the UI and permission grants keep `mcp:<server>:<tool>`.
 
 - `integration_test.go` (build tag `integration`) — spawns the real `@modelcontextprotocol/server-filesystem` via npx; validates the wire protocol end-to-end. Run via `make test-integration`.
 
@@ -138,7 +137,7 @@ The UI-agnostic orchestration layer. Frontends only see this package.
 
 - `permission.go` — `PermissionBroker`. Transport-agnostic: the runner asks `New()` for an id + channel, the session emits a Permission event carrying that id, and the frontend later calls `Respond(id, …)` to resolve.
 
-- `conv.go` — translation helpers between `core.Message` and `margo.Message` / `eino/schema.Message`. Internal.
+- `conv.go` — translation helpers between `core.Message` and `margo.Message`. Internal.
 
 - `export.go` — `RenderChatMarkdown` for the conversation-export feature. Pure function so both Wails and (future) TUI export share the renderer; the Wails edge owns the save-dialog + disk-write.
 
@@ -299,11 +298,11 @@ If you're adding to margo, you're probably doing one of:
 
 ### 5.1 Add a new tool
 
-A "tool" is anything implementing `eino.tool.BaseTool`. If the tool produces output incrementally, also implement `eino.tool.StreamableTool`.
+A tool is a gilda `tool.Tool`. To show output as it arrives, publish each chunk with `PublishStep(ctx, StepEvent{Kind: StepToolStream, …})` and add the name to `StreamingTools`.
 
 1. New file `pkg/margo/agent/tools_<name>.go` next to the existing builtins.
 
-2. Use `toolutils.InferTool` (or `InferStreamTool`) to derive the JSON Schema from a Go struct with `jsonschema` tags.
+2. Build it with `textTool(tool.Def{…}, fn)`, which decodes the arguments into a struct; write the schema with `object` and `prop`.
 
 3. Register in `pkg/margo/core/tools.go::builtinTools`. If the tool needs Session state (e.g. active workspace), the constructor takes `*Session`.
 
@@ -313,17 +312,15 @@ A "tool" is anything implementing `eino.tool.BaseTool`. If the tool produces out
 
 ### 5.2 Add a new provider
 
-1. New package `pkg/margo/providers/<name>/<name>.go`.
+1. Add the adapter to gilda's `llm` if it has none, then a constructor in `pkg/margo/providers/providers.go` that wraps it with `New`.
 
-2. Implement `margo.Client`: `Name()`, `Complete(ctx, req)`, `Stream(ctx, req)`.
+2. Add a `clientFor` case in `pkg/margo/core/session.go` and a field on `Session`.
 
-3. Add a `clientFor` case in `pkg/margo/core/session.go` and a field on `Session`.
+3. Add entries to `pkg/margo/models.json` for the models you expose (id + contextTokens + multimodal).
 
-4. Add entries to `pkg/margo/models.json` for the models you expose (id + contextTokens + multimodal).
+4. Add an env-var case in `internal/config/config.go` and to `core.Config`.
 
-5. Add an env-var case in `internal/config/config.go` and to `core.Config`.
-
-6. Write `<name>_test.go` following `anthropic_test.go` / `openai_test.go` as templates — `httptest.NewServer` + `WithBaseURL` covers everything you need.
+5. Test the adapter in gilda; margo-side translation tests go in `pkg/margo/providers/providers_test.go`.
 
 ### 5.3 Add a new agent runner
 

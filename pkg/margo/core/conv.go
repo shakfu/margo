@@ -1,8 +1,6 @@
 package core
 
 import (
-	"github.com/cloudwego/eino/schema"
-
 	"github.com/shakfu/margo/pkg/margo"
 	"github.com/shakfu/margo/pkg/margo/agent"
 )
@@ -25,7 +23,7 @@ func toMargoMessages(in []Message) []margo.Message {
 		case "system":
 			role = margo.RoleSystem
 		}
-		out[i] = margo.Message{Role: role, Content: m.Content}
+		out[i] = margo.Message{Role: role, Content: m.Content, Native: m.Native}
 	}
 	return out
 }
@@ -113,22 +111,4 @@ func toMargoRequest(system string, messages []Message, opts Options, attachments
 		req.Thinking = &margo.Thinking{Enabled: true, BudgetTokens: opts.ThinkBudget}
 	}
 	return req
-}
-
-// toSchemaMessages translates Message values into eino schema messages
-// for the agent runners. Unknown roles collapse to user; "system" maps
-// through verbatim.
-func toSchemaMessages(in []Message) []*schema.Message {
-	out := make([]*schema.Message, 0, len(in))
-	for _, m := range in {
-		role := schema.User
-		switch m.Role {
-		case "assistant":
-			role = schema.Assistant
-		case "system":
-			role = schema.System
-		}
-		out = append(out, &schema.Message{Role: role, Content: m.Content})
-	}
-	return out
 }

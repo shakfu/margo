@@ -10,9 +10,7 @@ import (
 	"github.com/shakfu/margo/pkg/margo"
 	"github.com/shakfu/margo/pkg/margo/agent"
 	"github.com/shakfu/margo/pkg/margo/mcp"
-	"github.com/shakfu/margo/pkg/margo/providers/anthropic"
-	"github.com/shakfu/margo/pkg/margo/providers/openai"
-	"github.com/shakfu/margo/pkg/margo/providers/openrouter"
+	"github.com/shakfu/margo/pkg/margo/providers"
 )
 
 // Config carries the inputs needed to construct a Session. AttachmentRoot
@@ -129,13 +127,13 @@ func NewSession(cfg Config) *Session {
 		allowPrivateNetwork: cfg.AllowPrivateNetwork,
 	}
 	if cfg.AnthropicAPIKey != "" {
-		s.anthropic = anthropic.New(cfg.AnthropicAPIKey)
+		s.anthropic = providers.Anthropic(cfg.AnthropicAPIKey)
 	}
 	if cfg.OpenAIAPIKey != "" {
-		s.openai = openai.New(cfg.OpenAIAPIKey)
+		s.openai = providers.OpenAI(cfg.OpenAIAPIKey)
 	}
 	if cfg.OpenRouterAPIKey != "" {
-		s.openrouter = openrouter.New(cfg.OpenRouterAPIKey)
+		s.openrouter = providers.OpenRouter(cfg.OpenRouterAPIKey)
 	}
 	// Eager + async server start. context.Background is intentional —
 	// MCP server lifetime is tied to the Session, not to any one call.
@@ -285,11 +283,8 @@ func (s *Session) Chat(ctx context.Context, req ChatRequest) (Response, error) {
 		Text:     resp.Text,
 		Thinking: resp.Thinking,
 		Model:    resp.Model,
-		Usage: Usage{
-			InputTokens:  resp.Usage.InputTokens,
-			OutputTokens: resp.Usage.OutputTokens,
-			Cost:         resp.Usage.Cost,
-		},
+		Usage:    coreUsage(resp.Usage),
+		Native:   resp.Native,
 	}, nil
 }
 
@@ -319,13 +314,14 @@ func (s *Session) Stream(ctx context.Context, id string, req ChatRequest) (<-cha
 		defer s.releaseCancel(id)
 
 		var lastUsage *margo.Usage
+		var native *margo.Native
 		for chunk := range in {
 			if chunk.Err != nil {
 				out <- Event{Kind: EventError, Err: chunk.Err, Text: chunk.Err.Error()}
 				return
 			}
 			if chunk.Usage != nil {
-				lastUsage = chunk.Usage
+				lastUsage, native = chunk.Usage, chunk.Native
 				continue
 			}
 			kind := EventText
@@ -334,15 +330,10 @@ func (s *Session) Stream(ctx context.Context, id string, req ChatRequest) (<-cha
 			}
 			out <- Event{Kind: kind, Text: chunk.Text}
 		}
-		done := Event{Kind: EventDone}
+		done := Event{Kind: EventDone, Native: native}
 		if lastUsage != nil {
-			done.Usage = &Usage{
-				InputTokens:  lastUsage.InputTokens,
-				OutputTokens: lastUsage.OutputTokens,
-				FirstTokenMs: lastUsage.FirstTokenMs,
-				TotalMs:      lastUsage.TotalMs,
-				Cost:         lastUsage.Cost,
-			}
+			u := coreUsage(*lastUsage)
+			done.Usage = &u
 		}
 		out <- done
 	}()
@@ -357,6 +348,10 @@ func (s *Session) StreamAgent(ctx context.Context, id string, req AgentRequest) 
 	c, err := s.clientFor(req.Provider)
 	if err != nil {
 		return nil, err
+	}
+	m, ok := c.(agent.Model)
+	if !ok {
+		return nil, fmt.Errorf("provider %q cannot run agents", req.Provider)
 	}
 	tools, err := s.buildTools(req.ToolNames, req.WorkspaceID)
 	if err != nil {
@@ -388,11 +383,8 @@ func (s *Session) StreamAgent(ctx context.Context, id string, req AgentRequest) 
 		defer close(out)
 		defer s.releaseCancel(id)
 
-		input := toSchemaMessages(req.Messages)
-		mreq := toMargoRequest(req.System, nil, req.Options, nil)
-		parts := attachmentsToParts(req.Attachments)
-
-		err := agent.RunByType(runCtx, req.RunnerType, c, mreq, tools, input, parts, gate, func(ev agent.StepEvent) {
+		mreq := toMargoRequest(req.System, req.Messages, req.Options, req.Attachments)
+		err := agent.RunByType(runCtx, req.RunnerType, m, mreq, tools, gate, func(ev agent.StepEvent) {
 			switch ev.Kind {
 			case agent.StepText:
 				out <- Event{Kind: EventText, Text: ev.Text}
@@ -413,13 +405,8 @@ func (s *Session) StreamAgent(ctx context.Context, id string, req AgentRequest) 
 			case agent.StepDone:
 				done := Event{Kind: EventDone}
 				if ev.Usage != nil {
-					done.Usage = &Usage{
-						InputTokens:  ev.Usage.InputTokens,
-						OutputTokens: ev.Usage.OutputTokens,
-						FirstTokenMs: ev.Usage.FirstTokenMs,
-						TotalMs:      ev.Usage.TotalMs,
-						Cost:         ev.Usage.Cost,
-					}
+					u := coreUsage(*ev.Usage)
+					done.Usage = &u
 				}
 				out <- done
 			case agent.StepError:
@@ -475,5 +462,19 @@ func (s *Session) releaseCancel(id string) {
 	s.cancelsMu.Unlock()
 	if ok {
 		h.cancel()
+	}
+}
+
+// coreUsage converts u. The non-streaming path reports no timings, so
+// they stay zero there.
+func coreUsage(u margo.Usage) Usage {
+	return Usage{
+		InputTokens:      u.InputTokens,
+		OutputTokens:     u.OutputTokens,
+		CacheReadTokens:  u.CacheReadTokens,
+		CacheWriteTokens: u.CacheWriteTokens,
+		FirstTokenMs:     u.FirstTokenMs,
+		TotalMs:          u.TotalMs,
+		Cost:             u.Cost,
 	}
 }

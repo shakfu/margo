@@ -10,6 +10,7 @@ function spyActions() {
     setStepHits: vi.fn(),
     updateStepResult: vi.fn(),
     setUsage: vi.fn(),
+    setNative: vi.fn(),
   } satisfies StreamActions;
 }
 
@@ -135,7 +136,17 @@ describe('subscribeStream', () => {
     subscribeStream('run1', 'c1', { ...h.bus, actions, onError: vi.fn(), onDone });
     h.emit('margo:stream:run1:done', { usage: null });
     expect(actions.setUsage).not.toHaveBeenCalled();
+    expect(actions.setNative).not.toHaveBeenCalled();
     expect(onDone).toHaveBeenCalled();
+  });
+
+  test('done records the provider payload', () => {
+    const h = harness();
+    const actions = spyActions();
+    subscribeStream('run1', 'c1', { ...h.bus, actions, onError: vi.fn(), onDone: vi.fn() });
+    const native = { provider: 'anthropic', model: 'm', data: { role: 'assistant', content: [] } };
+    h.emit('margo:stream:run1:done', { usage: null, native });
+    expect(actions.setNative).toHaveBeenCalledWith('c1', native);
   });
 
   test('error unsubscribes and reports the message', () => {

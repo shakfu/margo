@@ -1,13 +1,14 @@
 package mcp
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/shakfu/gilda/tool"
 )
 
-func TestAdapterInfoUsesQualifiedName(t *testing.T) {
+func TestAdapterSpecUsesAWireNameAndShowsTheQualifiedOne(t *testing.T) {
 	m := NewManager(nil)
 	nt := NamespacedTool{
 		Server: "fs",
@@ -18,51 +19,61 @@ func TestAdapterInfoUsesQualifiedName(t *testing.T) {
 		},
 		Qualified: "mcp:fs:read",
 	}
-	tt := AsEinoTool(m, nt)
-	info, err := tt.Info(context.Background())
-	if err != nil {
-		t.Fatalf("Info: %v", err)
+	tt := AsTool(m, nt)
+	spec := tt.Spec()
+	if spec.Name != "mcp__fs__read" {
+		t.Errorf("Spec.Name = %q, want mcp__fs__read", spec.Name)
 	}
-	if info.Name != "mcp:fs:read" {
-		t.Errorf("Info.Name = %q, want mcp:fs:read", info.Name)
+	if got := tt.(interface{ DisplayName() string }).DisplayName(); got != "mcp:fs:read" {
+		t.Errorf("DisplayName = %q, want mcp:fs:read", got)
 	}
-	if info.Desc != "Read a file" {
-		t.Errorf("Info.Desc = %q, want %q", info.Desc, "Read a file")
+	if spec.Description != "Read a file" {
+		t.Errorf("Spec.Description = %q, want %q", spec.Description, "Read a file")
 	}
-	if info.ParamsOneOf == nil {
-		t.Errorf("ParamsOneOf should be populated from inputSchema")
+	if spec.Schema["required"] == nil {
+		t.Errorf("Schema should come from inputSchema, got %v", spec.Schema)
+	}
+	if err := tool.Check([]tool.Tool{tt}); err != nil {
+		t.Errorf("wire name rejected: %v", err)
 	}
 }
 
-func TestAdapterInfoFallsBackOnMissingDescription(t *testing.T) {
+func TestWireNameIsValidAndDistinctWhenLong(t *testing.T) {
+	long := strings.Repeat("x", 80)
+	a := WireName(NamespacedTool{Server: "my.server", Tool: Tool{Name: long + "a"}, Qualified: "mcp:my.server:" + long + "a"})
+	b := WireName(NamespacedTool{Server: "my.server", Tool: Tool{Name: long + "b"}, Qualified: "mcp:my.server:" + long + "b"})
+	for _, n := range []string{a, b} {
+		if len(n) > 64 || strings.ContainsAny(n, ".:") {
+			t.Errorf("invalid wire name %q", n)
+		}
+	}
+	if a == b {
+		t.Errorf("long names collide: %q", a)
+	}
+}
+
+func TestAdapterSpecFallsBackOnMissingDescription(t *testing.T) {
 	m := NewManager(nil)
 	nt := NamespacedTool{
 		Server:    "x",
 		Tool:      Tool{Name: "y"},
 		Qualified: "mcp:x:y",
 	}
-	info, err := AsEinoTool(m, nt).Info(context.Background())
-	if err != nil {
-		t.Fatalf("Info: %v", err)
-	}
-	if !strings.Contains(info.Desc, "MCP tool") {
-		t.Errorf("missing description should yield fallback, got %q", info.Desc)
+	if desc := AsTool(m, nt).Spec().Description; !strings.Contains(desc, "MCP tool") {
+		t.Errorf("missing description should yield fallback, got %q", desc)
 	}
 }
 
-func TestAdapterInfoSurvivesBadSchema(t *testing.T) {
+func TestAdapterSpecSurvivesBadSchema(t *testing.T) {
 	m := NewManager(nil)
 	nt := NamespacedTool{
 		Server:    "x",
 		Tool:      Tool{Name: "y", InputSchema: json.RawMessage(`not-json`)},
 		Qualified: "mcp:x:y",
 	}
-	info, err := AsEinoTool(m, nt).Info(context.Background())
-	if err != nil {
-		t.Fatalf("bad schema should not error from Info, got %v", err)
-	}
-	if info.ParamsOneOf != nil {
-		t.Errorf("bad schema should leave ParamsOneOf nil (no-args fallback)")
+	sch := AsTool(m, nt).Spec().Schema
+	if sch["type"] != "object" || len(sch["properties"].(map[string]any)) != 0 {
+		t.Errorf("bad schema should yield a no-args object, got %v", sch)
 	}
 }
 

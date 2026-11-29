@@ -6,8 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Anthropic and OpenAI models without a rate in `models.json` are priced from OpenRouter's public model list, which carries input, output and cache rates for both providers. Their own model lists carry no prices, so a new model showed as unpriced until `models.json` was edited. `models.json` rates still win. If the fetch fails, the model stays unpriced. Such models carry `priceSource: "openrouter"`, and the cost popover marks their estimates with `*`. The catalog cache format moves to version 4, so existing caches refetch.
+- Plain chat keeps a model's reasoning across turns. Each assistant turn stores the provider's own record (`native` on the message): Anthropic thinking blocks with signatures, OpenAI encrypted reasoning, OpenRouter `reasoning_details`. The next request replays it to the same provider and model; after a switch the turn goes as text. Before, every turn reached the model as text alone, so a reasoning model started each turn without its earlier reasoning. Agent runs do not keep it yet: Eino's messages have no field for it. Stored chats grow by the payload's size.
+
+- The Sampling panel disables parameters the provider's API rejects, and requests omit them: `temperature` and top-p on Anthropic, stop sequences on OpenAI. A setting from a workspace template, such as Research's `temperature: 0.3`, would otherwise fail every Anthropic turn. The table is `frontend/src/lib/sampling.ts`.
+
+### Changed
+
+- `models.json` drops 11 OpenAI models that OpenAI lists as shut down: o1, o1-pro, o3-mini, o4-mini, gpt-4-turbo-2024-04-09, gpt-4-0613, gpt-4o-2024-05-13 and four gpt-3.5 models. The live model list already left them out; they showed only before the first fetch or offline, where picking one failed.
+
+- Agent runs use gilda's agent loop instead of Eino's ADK, and Eino is no longer a dependency. The provider's reasoning payload now stays in the loop's history between tool calls. Eino's messages had no field for it, so a model that thinks before calling tools lost its reasoning after the first call. Agent runs also send the chat's prior turns with their reasoning payloads, the budget trim, and sampling settings, where before they sent text only. A tool result reaches the model whole up to 512 KB; gilda's 32 KB default would have cut a `web_fetch` page to an eighth. An agent run with no output cap leaves the provider's default, as plain chat does.
+
+  `/agent-plan` is rebuilt on gilda: a planner replies with numbered steps, one executor runs them with the run's tools and keeps its history, and after each step a replanner revises the steps or answers. The plan is text, not a tool call: Eino forced its plan tool call with `tool_choice`, which Anthropic's newest models reject, and unforced, Claude Haiku 4.5 sometimes skipped the tool or called the executor's tools instead. The plans and step reports show as thinking, so the reply holds only the final answer instead of the step reports followed by an answer that restates them. The replanner gets each step's tool results as well as the executor's report, so its answer can state what a fetched page says rather than that it was fetched. `/agent-workflow` passes the drafter's tool calls and results, the draft and the critique forward as text in each stage's prompt. The draft and critique show as thinking, so the reply holds only the refiner's version. Replaying one stage's reasoning payload under another stage's system prompt would invalidate it.
+
+- MCP tools are sent to the provider as `mcp__<server>__<tool>`. Anthropic and OpenAI accept only letters, digits, `_` and `-` in a tool name, so the old `mcp:<server>:<tool>` name was likely rejected. The UI and permission grants still use the old name.
+
+- The three providers now run on [gilda](https://github.com/shakfu/gilda)'s `llm` adapters, which own wire formats, retries, stream resends and prompt caching. `pkg/margo/providers` translates margo's types; `anthropic`, `openai`, `openaicompat` and the old `openrouter` package are gone, as is anthropic-sdk-go v1. One adapter set serves both projects, so a fix lands once. margo needs Go 1.27.4 and gilda v0.3.1.
+
+  Behaviour that changes with it: OpenAI goes through the Responses API, which has no stop sequences. Anthropic uses API version 2026-10-21, which rejects `temperature` and `top_p`. `Thinking` maps to an effort level on Anthropic and OpenAI as it already did on OpenRouter; OpenAI ignored it before. Anthropic requests carry cache breakpoints.
+
 ### Fixed
 
+- In an agent run, text the model writes after a tool call starts a new paragraph. It is a separate turn, but was appended directly to the text before the call, as in "fetch the page first.Based on the page". The break applies to reply text and thinking alike, and only after earlier model text of the same kind.
+
+- The cost estimate prices cached prompt tokens at the model's cache rates. Usage now reports cache-read and cache-write token counts, and `models.json` takes optional `costPerMTokCacheRead` and `costPerMTokCacheWrite`. Without them, cached tokens are priced at the input rate. Before, every input token was priced at the input rate. That overstated cache reads 10x and understated 5-minute cache writes, which Anthropic bills at 1.25x. `models.json` now lists cache-read rates for 18 OpenAI models, taken from OpenRouter's list, where input and output prices match OpenAI's. OpenAI cache reads cost 10% to 50% of the input rate, depending on the model.
+- The Anthropic prices in `models.json` were out of date: Opus 4.7 was listed at $15/$75 per MTok instead of $5/$25, and Haiku 4.5 at $0.80/$4 instead of $1/$5. Sonnet 4.6's context window was listed as 200,000 tokens instead of 1,000,000, so before the first catalog fetch, or offline, the agent trimmed history at a fifth of the real limit. Anthropic's live list reports the right window and overrides it once fetched.
 - CI frontend job runs on Node 24, up from 20. The 0.3.0 test dependencies (jsdom 30, vitest 5, undici 8) need Node 22.22.2 or newer. On Node 20, undici called the missing `worker_threads.markAsUncloneable`, so every vitest worker crashed before running a test. `npm ci` passed because it only warns on engine mismatches.
 
 ## [0.3.0]

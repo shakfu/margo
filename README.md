@@ -32,11 +32,7 @@ margo/
 │   ├── agent/            # runners, tools, permissions, context budget
 │   ├── mcp/              # Model Context Protocol client + subprocess manager
 │   ├── rag/              # embedder, chunker, vector store, indexer
-│   └── providers/
-│       ├── openaicompat/ # OpenAI Chat Completions wire format (used by openai/)
-│       ├── anthropic/
-│       ├── openai/
-│       └── openrouter/
+│   └── providers/        # margo.Client over gilda's llm providers
 │
 ├── internal/
 │   ├── config/           # godotenv-based env loading
@@ -115,13 +111,13 @@ Flags: `-provider`, `-model`, `-prompt`, `-system`, `-stream`, `-list`, `-refres
 
 ## Features
 
-- **Multi-provider.** Anthropic, OpenAI, and OpenRouter. Add more by implementing `margo.Client` under `pkg/margo/providers/`; anything speaking the OpenAI Chat Completions format can wrap `openaicompat` instead of reimplementing it.
+- **Multi-provider.** Anthropic, OpenAI, and OpenRouter, through the provider packages of [gilda](https://github.com/shakfu/gilda)'s `llm`. Any `llm.Provider` becomes a `margo.Client` with `providers.New`.
 
 - **Live model catalog.** Model lists are fetched from each provider, cached under `<UserConfigDir>/Margo/catalog/` with a 24h TTL, and merged over the embedded `models.json` for metadata the provider does not report. Falls back to the cache, then to the embedded seed, so the app works offline. The last model used is remembered per provider.
 
 - **Streaming.** Token-by-token delivery into the UI, cancellable mid-stream.
 
-- **Agents.** Three runners behind slash commands: `/agent` (ReAct), `/agent-plan` (plan-then-execute), `/agent-workflow` (drafter → critic → refiner). Built on Eino's ADK.
+- **Agents.** Three runners behind slash commands: `/agent` (ReAct), `/agent-plan` (plan-then-execute), `/agent-workflow` (drafter → critic → refiner). Built on gilda's agent loop.
 
 - **Tools.** `current_time`, `web_fetch`, `search_knowledge`, and `quarto_render` when the `quarto` binary is on PATH. Each non-read-only call is gated by a permission prompt.
 
@@ -137,7 +133,7 @@ Flags: `-provider`, `-model`, `-prompt`, `-system`, `-stream`, `-list`, `-refres
 
 - **Markdown, code, math.** GFM via `marked`, ~30 languages via `highlight.js`, sanitized with `dompurify`. Vendored MathJax 4 (SVG output, no CDN): inline `$x$` / `\(x\)` and display `$$x$$` / `\[x\]`, matrices included.
 
-- **Cost meter and context gauge.** Running USD cost and context-window usage per chat. OpenRouter turns use the cost OpenRouter reports billing; other turns are estimated at catalog rates, each against the model that produced it, so switching model mid-chat does not reprice the history. The header shows the total; click it for the per-model split. A `+` suffix means some turns have no declared rate and the total is a floor.
+- **Cost meter and context gauge.** Running USD cost and context-window usage per chat. OpenRouter turns use the cost OpenRouter reports billing; other turns are estimated at catalog rates, including prompt-cache rates, each against the model that produced it, so switching model mid-chat does not reprice the history. The header shows the total; click it for the per-model split. A `+` suffix means some turns have no declared rate and the total is a floor.
 
 - **Markdown export.** Serialise a chat to a `.md` file, including attachments and tool steps.
 

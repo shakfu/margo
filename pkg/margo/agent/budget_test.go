@@ -5,7 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cloudwego/eino/schema"
+	"github.com/shakfu/gilda/llm"
+	"github.com/shakfu/gilda/llm/mock"
 
 	"github.com/shakfu/margo/pkg/margo"
 )
@@ -15,82 +16,49 @@ func big(tokens int) string {
 	return strings.Repeat("x", tokens*4)
 }
 
-func TestRewriteForBudgetUnderThreshold(t *testing.T) {
-	msgs := []*schema.Message{
-		{Role: schema.System, Content: "sys"},
-		{Role: schema.User, Content: "hi"},
-		{Role: schema.Assistant, Content: "hello"},
+func TestRewriteMargoForBudgetUnderThreshold(t *testing.T) {
+	msgs := []margo.Message{
+		{Role: margo.RoleUser, Content: "hi"},
+		{Role: margo.RoleAssistant, Content: "hello"},
+		{Role: margo.RoleUser, Content: "bye"},
 	}
-	out := RewriteForBudget(msgs, 10_000)
-	if len(out) != len(msgs) {
-		t.Fatalf("got %d msgs, want %d (no trim expected under threshold)", len(out), len(msgs))
+	if out := RewriteMargoForBudget(msgs, "sys", 128_000); len(out) != len(msgs) {
+		t.Errorf("under-threshold history trimmed: got %d, want %d", len(out), len(msgs))
 	}
 }
 
-func TestRewriteForBudgetDropsOldestTurn(t *testing.T) {
-	// budget = 1000 → threshold = 750. Each user/assistant pair below is
-	// ~400 tokens. Three pairs = 1200; should drop oldest pair to fit.
-	msgs := []*schema.Message{
-		{Role: schema.System, Content: "sys"},
-		{Role: schema.User, Content: big(200)},
-		{Role: schema.Assistant, Content: big(200)},
-		{Role: schema.User, Content: big(200)},
-		{Role: schema.Assistant, Content: big(200)},
-		{Role: schema.User, Content: big(200)},
-		{Role: schema.Assistant, Content: big(200)},
+// A tool result never survives without the assistant message that called it.
+func TestRewriteMargoForBudgetKeepsToolGluedToAssistant(t *testing.T) {
+	msgs := []margo.Message{
+		{Role: margo.RoleUser, Content: big(300)},
+		{Role: margo.RoleAssistant, Content: big(100), ToolCalls: []margo.ToolCall{{ID: "t1"}}},
+		{Role: margo.RoleTool, Content: big(300), ToolCallID: "t1"},
+		{Role: margo.RoleAssistant, Content: big(100)},
+		{Role: margo.RoleUser, Content: big(100)},
+		{Role: margo.RoleAssistant, Content: big(100)},
+		{Role: margo.RoleUser, Content: big(100)},
 	}
-	out := RewriteForBudget(msgs, 1000)
+	out := RewriteMargoForBudget(msgs, "sys", 800)
 	if len(out) >= len(msgs) {
 		t.Fatalf("expected trim; got len=%d", len(out))
 	}
-	if out[0].Role != schema.System {
-		t.Errorf("system not preserved")
-	}
-	// Last turn (the final assistant reply) must remain.
-	if out[len(out)-1].Role != schema.Assistant {
-		t.Errorf("final turn not preserved")
-	}
-}
-
-func TestRewriteForBudgetKeepsToolGluedToAssistant(t *testing.T) {
-	// Trim must drop (assistant + its tool result) atomically — never
-	// strand a tool message without its tool_call counterpart.
-	msgs := []*schema.Message{
-		{Role: schema.System, Content: "sys"},
-		{Role: schema.User, Content: big(300)},
-		{Role: schema.Assistant, Content: big(100), ToolCalls: []schema.ToolCall{{ID: "t1"}}},
-		{Role: schema.Tool, Content: big(300), ToolCallID: "t1"},
-		{Role: schema.Assistant, Content: big(100)},
-		{Role: schema.User, Content: big(100)},
-		{Role: schema.Assistant, Content: big(100)},
-	}
-	out := RewriteForBudget(msgs, 1200)
-
 	for i, m := range out {
-		if m.Role == schema.Tool {
-			// Preceding entry must be the assistant turn that owned it.
-			if i == 0 || out[i-1].Role != schema.Assistant {
-				t.Errorf("orphan tool message at index %d after trim", i)
-			}
+		if m.Role == margo.RoleTool && (i == 0 || out[i-1].Role != margo.RoleAssistant) {
+			t.Errorf("orphaned tool result at %d", i)
 		}
 	}
 }
 
-func TestRewriteForBudgetKeepsFinalTurnEvenIfOversized(t *testing.T) {
-	// Single huge user turn larger than budget. Algorithm must still keep
-	// it (the user's actual ask) rather than returning empty.
-	msgs := []*schema.Message{
-		{Role: schema.System, Content: "sys"},
-		{Role: schema.User, Content: big(100)},
-		{Role: schema.Assistant, Content: big(100)},
-		{Role: schema.User, Content: big(2000)}, // way over
+// The final turn survives even when it alone is over budget.
+func TestRewriteMargoForBudgetKeepsFinalTurnEvenIfOversized(t *testing.T) {
+	msgs := []margo.Message{
+		{Role: margo.RoleUser, Content: big(100)},
+		{Role: margo.RoleAssistant, Content: big(100)},
+		{Role: margo.RoleUser, Content: big(2000)},
 	}
-	out := RewriteForBudget(msgs, 500)
-	if len(out) == 0 {
-		t.Fatalf("rewriter must not return empty when final turn is preserved")
-	}
-	if out[len(out)-1].Content != msgs[len(msgs)-1].Content {
-		t.Errorf("final user turn not preserved")
+	out := RewriteMargoForBudget(msgs, "sys", 500)
+	if len(out) == 0 || out[len(out)-1].Content != msgs[2].Content {
+		t.Errorf("final turn dropped: %d messages left", len(out))
 	}
 }
 
@@ -112,8 +80,8 @@ func TestRewriteMargoForBudget(t *testing.T) {
 }
 
 func TestBudgetForModelFallback(t *testing.T) {
-	if got := BudgetForModel("claude-sonnet-4-6"); got != 200_000 {
-		t.Errorf("known model: got %d, want 200000", got)
+	if got := BudgetForModel("claude-sonnet-4-6"); got != 1_000_000 {
+		t.Errorf("known model: got %d, want 1000000", got)
 	}
 	if got := BudgetForModel("totally-made-up-model-id"); got != defaultContextWindow {
 		t.Errorf("unknown model: got %d, want fallback %d", got, defaultContextWindow)
@@ -187,90 +155,55 @@ func TestRewriteMargoForBudgetTrimsAttachmentHeavyHistory(t *testing.T) {
 	}
 }
 
-// TestReactRunnerAppliesBudget guards the wiring, not the algorithm:
-// history over the default 128k budget must reach the model trimmed.
-func TestReactRunnerAppliesBudget(t *testing.T) {
-	var input []*schema.Message
-	for i := 0; i < 3; i++ {
-		input = append(input,
-			&schema.Message{Role: schema.User, Content: big(20_000)},
-			&schema.Message{Role: schema.Assistant, Content: big(20_000)},
-		)
+// bigHistory is six 20k-token turns and a short final ask: over the 96k threshold of the
+// default 128k budget, so at most four of the big turns fit.
+func bigHistory() []margo.Message {
+	var msgs []margo.Message
+	for range 3 {
+		msgs = append(msgs, margo.Message{Role: margo.RoleUser, Content: big(20_000)}, margo.Message{Role: margo.RoleAssistant, Content: big(20_000)})
 	}
-	input = append(input, &schema.Message{Role: schema.User, Content: "and now?"})
+	return append(msgs, margo.Message{Role: margo.RoleUser, Content: "and now?"})
+}
 
-	client := &scriptedClient{turns: [][]margo.Chunk{{{Kind: margo.ChunkText, Text: "ok"}}}}
-	err := ReactRunner{}.Run(context.Background(), client, margo.Request{Model: "unlisted-model"},
-		nil, input, nil, nil, func(StepEvent) {})
-	if err != nil {
+func bigsIn(msgs []llm.Message) int {
+	n := 0
+	for _, m := range msgs {
+		if len(m.Text) >= 20_000*4 {
+			n++
+		}
+	}
+	return n
+}
+
+// History over the budget reaches the model trimmed, with the final ask kept.
+func TestReactRunnerAppliesBudget(t *testing.T) {
+	m, p := newModel(mock.Step{Text: "ok"})
+	req := margo.Request{Model: "unlisted-model", Messages: bigHistory()}
+	if err := (ReactRunner{}).Run(context.Background(), m, req, nil, nil, nil); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if len(client.reqs) != 1 {
-		t.Fatalf("got %d model calls, want 1", len(client.reqs))
+	got := p.Requests[0].Messages
+	if bigsIn(got) > 4 {
+		t.Errorf("model received %d oversized messages, want at most 4", bigsIn(got))
 	}
-	got := client.reqs[0].Messages
-	if len(got) >= len(input) {
-		t.Fatalf("model received %d messages, want fewer than %d (no trim)", len(got), len(input))
-	}
-	if last := got[len(got)-1]; last.Role != margo.RoleUser || last.Content != "and now?" {
+	if last := got[len(got)-1]; last.Role != llm.User || last.Text != "and now?" {
 		t.Errorf("final user turn not preserved: %+v", last)
 	}
 }
 
-// TestWorkflowRunnerAppliesBudget: every stage's model call is trimmed.
-// Before the budget moved into the adapter, only the ReAct runner
-// trimmed, so each workflow stage sent the full history.
+// Every workflow stage's request is trimmed.
 func TestWorkflowRunnerAppliesBudget(t *testing.T) {
-	var input []*schema.Message
-	for i := 0; i < 3; i++ {
-		input = append(input,
-			&schema.Message{Role: schema.User, Content: big(20_000)},
-			&schema.Message{Role: schema.Assistant, Content: big(20_000)},
-		)
-	}
-	input = append(input, &schema.Message{Role: schema.User, Content: "and now?"})
-
-	client := &scriptedClient{turns: [][]margo.Chunk{
-		{{Kind: margo.ChunkText, Text: "draft"}},
-		{{Kind: margo.ChunkText, Text: "critique"}},
-		{{Kind: margo.ChunkText, Text: "final"}},
-	}}
-	err := WorkflowRunner{}.Run(context.Background(), client, margo.Request{Model: "unlisted-model"},
-		nil, input, nil, nil, func(StepEvent) {})
-	if err != nil {
+	m, p := newModel(mock.Step{Text: "draft"}, mock.Step{Text: "critique"}, mock.Step{Text: "final"})
+	req := margo.Request{Model: "unlisted-model", Messages: bigHistory()}
+	if err := (WorkflowRunner{}).Run(context.Background(), m, req, nil, nil, nil); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if len(client.reqs) != 3 {
-		t.Fatalf("got %d model calls, want 3 (one per stage)", len(client.reqs))
+	if len(p.Requests) != 3 {
+		t.Fatalf("%d requests, want 3", len(p.Requests))
 	}
-	for i, req := range client.reqs {
-		bigs := 0
-		for _, m := range req.Messages {
-			if len(m.Content) >= 20_000*4 {
-				bigs++
-			}
+	for i, r := range p.Requests {
+		if n := bigsIn(r.Messages); n > 4 {
+			t.Errorf("stage %d sent %d oversized messages, want at most 4", i, n)
 		}
-		// Six 20k-token turns exceed the 96k threshold of the default
-		// 128k budget; at most four fit.
-		if bigs > 4 {
-			t.Errorf("stage %d sent %d oversized messages, want at most 4 (no trim)", i, bigs)
-		}
-	}
-}
-
-// TestAdapterBudgetSurvivesDerivation: ADK and planexecute derive each
-// agent's model with WithTools, so the budget must survive it, and every
-// runner's adapter must carry one.
-func TestAdapterBudgetSurvivesDerivation(t *testing.T) {
-	run := prepareRun(context.Background(), &scriptedClient{}, margo.Request{Model: "unlisted-model"}, nil, nil, nil)
-	if run.adapter.budget != BudgetForModel("unlisted-model") {
-		t.Fatalf("prepareRun budget = %d, want %d", run.adapter.budget, BudgetForModel("unlisted-model"))
-	}
-	derived, err := run.adapter.WithTools([]*schema.ToolInfo{{Name: "t"}})
-	if err != nil {
-		t.Fatalf("WithTools: %v", err)
-	}
-	if got := derived.(*Adapter).budget; got != run.adapter.budget {
-		t.Errorf("WithTools dropped the budget: %d, want %d", got, run.adapter.budget)
 	}
 }

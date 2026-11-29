@@ -152,6 +152,58 @@ func TestRefreshStoresAndIndexes(t *testing.T) {
 	}
 }
 
+type pricedLister struct {
+	fakeLister
+	prices []Model
+	err    error
+}
+
+func (p *pricedLister) ListPrices(context.Context) ([]Model, error) { return p.prices, p.err }
+
+// Prices from a PriceLister fill only what models.json leaves unset, and
+// match ids across "." against "-" and a dated snapshot suffix.
+func TestRefreshFillsMissingPrices(t *testing.T) {
+	c := NewCatalogCache("", time.Hour)
+	lister := &pricedLister{
+		fakeLister: fakeLister{models: []Model{
+			{ID: "claude-haiku-4-5"}, // priced in models.json
+			{ID: "claude-new-6-1-20270101"},
+			{ID: "unlisted"},
+		}},
+		prices: []Model{
+			{ID: "claude-haiku-4.5", CostPerMTokIn: f64(99), CostPerMTokOut: f64(99), CostPerMTokCacheRead: f64(99)},
+			{ID: "claude-new-6.1", CostPerMTokIn: f64(2), CostPerMTokOut: f64(10), CostPerMTokCacheRead: f64(0.2), PricedAt: "2027-01-02", PriceSource: "src"},
+		},
+	}
+	if err := c.Refresh(context.Background(), "anthropic", lister); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	haiku, _ := c.Lookup("claude-haiku-4-5")
+	if *haiku.CostPerMTokIn != 1.0 || *haiku.CostPerMTokCacheRead != 0.1 || haiku.PriceSource != "" {
+		t.Errorf("models.json rates overridden: %+v", haiku)
+	}
+	m, _ := c.Lookup("claude-new-6-1-20270101")
+	if m.CostPerMTokIn == nil || *m.CostPerMTokIn != 2 || *m.CostPerMTokOut != 10 || *m.CostPerMTokCacheRead != 0.2 ||
+		m.CostPerMTokCacheWrite != nil || m.PricedAt != "2027-01-02" || m.PriceSource != "src" {
+		t.Errorf("new model = %+v, want the listed prices", m)
+	}
+	if u, _ := c.Lookup("unlisted"); u.CostPerMTokIn != nil {
+		t.Errorf("unlisted model priced: %+v", u)
+	}
+}
+
+// A failed price fetch still stores the model list, unpriced.
+func TestRefreshSurvivesAPriceFailure(t *testing.T) {
+	c := NewCatalogCache("", time.Hour)
+	lister := &pricedLister{fakeLister: fakeLister{models: []Model{{ID: "claude-new-6-1"}}}, err: errors.New("offline")}
+	if err := c.Refresh(context.Background(), "anthropic", lister); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if m, ok := c.Lookup("claude-new-6-1"); !ok || m.CostPerMTokIn != nil {
+		t.Errorf("Lookup = %+v, %v", m, ok)
+	}
+}
+
 // A failing fetch must leave the previous catalog intact.
 func TestRefreshFailureKeepsPreviousCatalog(t *testing.T) {
 	c := NewCatalogCache("", time.Hour)
@@ -300,8 +352,8 @@ func TestMergeLiveResolvesDatedSnapshotToItsAlias(t *testing.T) {
 	if m.ContextTokens != 200000 {
 		t.Errorf("context window = %d, want the alias's 200000", m.ContextTokens)
 	}
-	if m.CostPerMTokIn == nil || *m.CostPerMTokIn != 0.80 {
-		t.Errorf("input price = %v, want the alias's 0.80", m.CostPerMTokIn)
+	if m.CostPerMTokIn == nil || *m.CostPerMTokIn != 1.0 {
+		t.Errorf("input price = %v, want the alias's 1.0", m.CostPerMTokIn)
 	}
 	if !m.Multimodal {
 		t.Error("multimodal flag not inherited from the alias")
@@ -443,9 +495,15 @@ func TestAliasForAcceptsBothDateFormats(t *testing.T) {
 	}
 }
 
-// gpt-4o-2024-05-13 is priced apart from gpt-4o, so its own catalog
-// entry has to win over the alias it would otherwise inherit.
+// A dated snapshot priced apart from its alias, as gpt-4o-2024-05-13 was
+// from gpt-4o, keeps its own entry rather than inheriting the alias's.
 func TestMergeLiveExactEntryBeatsAliasInheritance(t *testing.T) {
+	saved := DefaultCatalog
+	t.Cleanup(func() { DefaultCatalog = saved })
+	DefaultCatalog = Catalog{"openai": {
+		{ID: "gpt-4o", ContextTokens: 128000, CostPerMTokIn: f64(2.5), CostPerMTokOut: f64(10)},
+		{ID: "gpt-4o-2024-05-13", ContextTokens: 128000, CostPerMTokIn: f64(5), CostPerMTokOut: f64(15)},
+	}}
 	got, err := MergeLive("openai", []Model{{ID: "gpt-4o"}, {ID: "gpt-4o-2024-05-13"}})
 	if err != nil {
 		t.Fatalf("MergeLive: %v", err)

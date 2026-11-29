@@ -2,127 +2,147 @@ package agent
 
 import (
 	"context"
-	"errors"
+	"strings"
 	"testing"
-	"time"
 
-	"github.com/cloudwego/eino/components/tool"
-	"github.com/cloudwego/eino/schema"
-
-	"github.com/shakfu/margo/pkg/margo"
+	"github.com/shakfu/gilda/llm"
+	"github.com/shakfu/gilda/llm/mock"
+	"github.com/shakfu/gilda/tool"
 )
 
-// TestPlanExecuteRunnerAssemblesAndCancels does two things at once
-// because that's the cheapest meaningful test of §9.5 without
-// scripting the full plan-execute protocol (PlanTool calls,
-// ExecutedStep accumulation, RespondTool termination — all of which
-// require the model to produce structured tool-calls in a specific
-// shape):
-//
-//  1. PlanExecuteRunner.Run successfully constructs the three sub-
-//     agents and wraps them via planexecute.New. A bad constructor
-//     call (wrong field name, type mismatch, missing required arg)
-//     would surface here.
-//  2. ctx cancellation from outside the run causes a prompt return
-//     with context.Canceled rather than hanging on the model
-//     stream. This is the §9.4b parity guarantee carried over to
-//     the plan runner.
-//
-// The scripted client emits an empty turn so the planner gets
-// "nothing useful" and the loop either fails fast or hangs on the
-// next sub-agent call; either way, our outer cancel completes the
-// test within the deadline.
-func TestPlanExecuteRunnerAssemblesAndCancels(t *testing.T) {
-	client := &scriptedClient{
-		turns: [][]margo.Chunk{
-			// Single empty text turn — the planner won't get a
-			// valid Plan tool call, but the construction work
-			// (NewPlanner/NewExecutor/NewReplanner/planexecute.New)
-			// must complete before any model call happens. If those
-			// fail the test surfaces the assembly error.
-			{{Kind: margo.ChunkText, Text: ""}},
-		},
+// systemOf is the system prompt of request i.
+func systemOf(p *mock.Provider, i int) string { return p.Requests[i].System }
+
+// The planner's plan is executed step by step, the replanner sees each result, and its
+// plain answer closes the run. Every model call is billed.
+func TestPlanExecuteRunsThePlan(t *testing.T) {
+	u := llm.Usage{Input: 100, Output: 10, Cost: llm.Float(0.001)}
+	m, p := newModel(
+		mock.Step{Text: "Here is the plan:\n1. echo a\n2) echo b", Usage: u},
+		mock.Step{Calls: []mock.Call{callOf("echo", `{"value":"a"}`)}, Usage: u},
+		mock.Step{Text: "did a", Usage: u},
+		mock.Step{Text: "NEXT STEPS\n1. echo b", Usage: u},
+		mock.Step{Text: "did b", Usage: u},
+		mock.Step{Text: "Both done.", Usage: u},
+	)
+	var rec recorder
+	if err := (PlanExecuteRunner{}).Run(context.Background(), m, ask("echo a then b"), []tool.Tool{echoTool()}, nil, rec.emit); err != nil {
+		t.Fatalf("Run: %v", err)
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	// Cancel quickly so we don't hang waiting for a real model
-	// response. The runner should observe the cancellation and
-	// return promptly.
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		cancel()
-	}()
-	defer cancel()
-
-	deadline := time.Now().Add(3 * time.Second)
-	doneCh := make(chan error, 1)
-	go func() {
-		doneCh <- PlanExecuteRunner{}.Run(
-			ctx,
-			client,
-			margo.Request{Model: "test"},
-			[]tool.BaseTool{},
-			[]*schema.Message{{Role: schema.User, Content: "plan something"}},
-			nil,
-			nil,
-			func(StepEvent) {},
-		)
-	}()
-
-	select {
-	case err := <-doneCh:
-		// Acceptable outcomes:
-		// - context.Canceled (cancel observed mid-run)
-		// - any error referencing the assembly chain (we got past
-		//   construction but the planner errored on the empty model
-		//   output — that's still useful evidence the runner is
-		//   wired correctly).
-		// We DON'T accept nil — a clean success with an empty model
-		// would mean the runner silently no-op'd, which is wrong.
-		if err == nil {
-			t.Errorf("PlanExecuteRunner returned nil error on cancelled/empty run; expected ctx.Canceled or a plan error")
-		} else if !errors.Is(err, context.Canceled) {
-			// Log non-cancel errors so any future regression in
-			// construction surfaces, but don't fail — the model
-			// stream is empty by design and the kit may legitimately
-			// surface "no valid plan" before our cancel lands.
-			t.Logf("non-cancel error (acceptable): %v", err)
+	if len(p.Requests) != 6 {
+		t.Fatalf("%d requests, want 6", len(p.Requests))
+	}
+	roles := []string{"planner", "executor", "executor", "replanner", "executor", "replanner"}
+	for i, role := range roles {
+		if !strings.Contains(systemOf(p, i), "You are the "+role) {
+			t.Errorf("request %d is not the %s's", i, role)
 		}
-	case <-time.After(time.Until(deadline)):
-		t.Fatalf("PlanExecuteRunner did not return within 3s of cancel — assembly or event loop is hung")
+	}
+	// The planner and replanner get no tools, but are told the executor's.
+	for _, i := range []int{0, 3, 5} {
+		if len(p.Requests[i].Tools) != 0 || !strings.Contains(systemOf(p, i), "- echo: Echoes its input back") {
+			t.Errorf("request %d: tools %+v, system %q", i, p.Requests[i].Tools, systemOf(p, i))
+		}
+	}
+	if tools := p.Requests[1].Tools; len(tools) != 1 || tools[0].Name != "echo" {
+		t.Errorf("executor tools %+v", tools)
+	}
+	// The second step extends the executor's history; the replanner sees both results.
+	if got := len(p.Requests[4].Messages); got != 5 {
+		t.Errorf("second step sent %d messages, want 5", got)
+	}
+	if txt := partsText(p.Requests[4].Messages[4]); !strings.Contains(txt, "echo b") {
+		t.Errorf("second step prompt %q", txt)
+	}
+	last := p.Requests[5].Messages[len(p.Requests[5].Messages)-1]
+	// The replanner sees each step's tool results as well as the executor's reports.
+	if txt := partsText(last); !strings.Contains(txt, "<report>\ndid a\n</report>") || !strings.Contains(txt, "did b") || !strings.Contains(txt, "<tool_result tool=\"echo\">\na\n</tool_result>") {
+		t.Errorf("replanner prompt %q lacks the step results", txt)
+	}
+	// Only the final answer is the reply; the plans and step reports are thinking.
+	if got := rec.text(); got != "Both done." {
+		t.Errorf("text %q, want only the final answer", got)
+	}
+	var thinking strings.Builder
+	for _, ev := range rec.of(StepThinking) {
+		thinking.WriteString(ev.Text)
+	}
+	for _, want := range []string{"1. echo a\n2. echo b", "Next steps:\n1. echo b", "did a", "did b"} {
+		if !strings.Contains(thinking.String(), want) {
+			t.Errorf("thinking %q lacks %q", thinking.String(), want)
+		}
+	}
+	if strings.Contains(thinking.String(), "Here is the plan") || strings.Contains(thinking.String(), nextSteps) {
+		t.Errorf("planner or replanner protocol text was shown: %q", thinking.String())
+	}
+	done := rec.of(StepDone)
+	if len(done) != 1 || done[0].Usage.InputTokens != 600 || done[0].Usage.Cost == nil || *done[0].Usage.Cost < 0.006-1e-12 {
+		t.Errorf("done %+v", done)
 	}
 }
 
-// TestPlanExecuteRunnerCountsEveryModelCall: the planner and replanner
-// calls do not surface as events, so usage counted from events saw one
-// call of three. The adapter counts all of them.
-func TestPlanExecuteRunnerCountsEveryModelCall(t *testing.T) {
-	cost := 0.001
-	u := func() margo.Chunk {
-		return margo.Chunk{Usage: &margo.Usage{InputTokens: 100, OutputTokens: 10, Cost: &cost}}
-	}
-	client := &scriptedClient{turns: [][]margo.Chunk{
-		{{Kind: margo.ChunkToolCall, ToolCall: &margo.ToolCall{ID: "p1", Name: "plan", Arguments: `{"steps":["say hi"]}`}}, u()},
-		{{Kind: margo.ChunkText, Text: "hi"}, u()},
-		{{Kind: margo.ChunkToolCall, ToolCall: &margo.ToolCall{ID: "r1", Name: "respond", Arguments: `{"response":"done"}`}}, u()},
-	}}
-	var done *margo.Usage
-	err := PlanExecuteRunner{}.Run(context.Background(), client, margo.Request{Model: "test"}, nil,
-		[]*schema.Message{{Role: schema.User, Content: "go"}}, nil, nil, func(ev StepEvent) {
-			if ev.Kind == StepDone {
-				done = ev.Usage
-			}
-		})
-	if err != nil {
+// A planner that replies without a numbered plan gets one step: the request itself.
+func TestPlanExecuteWithoutAPlan(t *testing.T) {
+	m, p := newModel(
+		mock.Step{Text: "no plan needed"},
+		mock.Step{Text: "hello"},
+		mock.Step{Text: "Hello!"},
+	)
+	var rec recorder
+	if err := (PlanExecuteRunner{}).Run(context.Background(), m, ask("say hi"), nil, nil, rec.emit); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if len(client.reqs) != 3 {
-		t.Fatalf("got %d model calls, want 3 (planner, executor, replanner)", len(client.reqs))
+	if len(p.Requests) != 3 {
+		t.Fatalf("%d requests, want 3", len(p.Requests))
 	}
-	if done == nil || done.InputTokens != 300 || done.OutputTokens != 30 {
-		t.Fatalf("usage = %+v, want 300 in / 30 out", done)
+	if txt := partsText(p.Requests[1].Messages[0]); !strings.Contains(txt, "Answer the user's request.") {
+		t.Errorf("executor prompt %q", txt)
 	}
-	if done.Cost == nil || *done.Cost < 0.003-1e-12 || *done.Cost > 0.003+1e-12 {
-		t.Errorf("cost = %v, want 0.003", done.Cost)
+	if strings.Contains(rec.text(), "no plan needed") {
+		t.Errorf("the planner's text reached the user: %q", rec.text())
 	}
+}
+
+// The executor stops after planMaxIterations steps and says so.
+func TestPlanExecuteStopsAtTheCap(t *testing.T) {
+	steps := []mock.Step{{Text: "1. again"}}
+	for range planMaxIterations {
+		steps = append(steps, mock.Step{Text: "did it"}, mock.Step{Text: nextSteps + "\n1. again"})
+	}
+	m, _ := newModel(steps...)
+	var rec recorder
+	if err := (PlanExecuteRunner{}).Run(context.Background(), m, ask("loop"), nil, nil, rec.emit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := rec.text(); got != "did it\n\n(stopped after 10 steps with 1 left)" {
+		t.Errorf("text %q, want the last report and the stop note", got)
+	}
+}
+
+// A replanner that continues with no steps ends the run; the last report is the reply.
+func TestPlanExecuteEmptyNextSteps(t *testing.T) {
+	m, _ := newModel(mock.Step{Text: "1. greet"}, mock.Step{Text: "Hello!"}, mock.Step{Text: nextSteps})
+	var rec recorder
+	if err := (PlanExecuteRunner{}).Run(context.Background(), m, ask("say hi"), nil, nil, rec.emit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := rec.text(); got != "Hello!" {
+		t.Errorf("text %q", got)
+	}
+}
+
+func TestParseSteps(t *testing.T) {
+	got := parseSteps("Plan:\n1. fetch the page\n  2) read it \nnot a step\n10. done")
+	want := []string{"fetch the page", "read it", "done"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("parseSteps = %q, want %q", got, want)
+	}
+}
+
+func partsText(m llm.Message) string {
+	b := m.Text
+	for _, p := range m.Parts {
+		b += p.Text
+	}
+	return b
 }

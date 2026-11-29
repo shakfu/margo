@@ -6,8 +6,7 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/cloudwego/eino/components/tool"
-	"github.com/cloudwego/eino/schema"
+	"github.com/shakfu/gilda/tool"
 
 	"github.com/shakfu/margo/pkg/margo"
 )
@@ -19,19 +18,16 @@ import (
 // activation model (TODO §9.2) pick between runners per turn without
 // touching the surrounding event plumbing.
 //
-// Arguments and semantics mirror StreamReact: emit is called
-// synchronously on event-producing goroutines and must not block; the
-// gate may be nil to skip the permission middleware; attachments are
-// glued onto the last user message inside the runner via the
-// adapter's WithFinalUserAttachments.
+// req carries the conversation, which must end with the user message
+// the run answers; its attachments are that message's Parts. emit is
+// called synchronously and must not block. A nil gate runs every tool
+// call without asking.
 type Runner interface {
 	Run(
 		ctx context.Context,
-		c margo.Client,
-		defaults margo.Request,
-		tools []tool.BaseTool,
-		input []*schema.Message,
-		attachments []margo.Part,
+		m Model,
+		req margo.Request,
+		tools []tool.Tool,
 		gate PermissionGate,
 		emit func(StepEvent),
 	) error
@@ -45,7 +41,7 @@ type RunnerType = string
 
 const (
 	// RunnerReact is the default ReAct loop runner. Implemented by
-	// ReactRunner (see adk_runner.go); backs the bare
+	// ReactRunner (see react_runner.go); backs the bare
 	// `/agent <task>` slash command.
 	RunnerReact RunnerType = "react"
 
@@ -131,11 +127,9 @@ func AvailableRunners() []RunnerType {
 func RunByType(
 	ctx context.Context,
 	name RunnerType,
-	c margo.Client,
-	defaults margo.Request,
-	tools []tool.BaseTool,
-	input []*schema.Message,
-	attachments []margo.Part,
+	m Model,
+	req margo.Request,
+	tools []tool.Tool,
 	gate PermissionGate,
 	emit func(StepEvent),
 ) error {
@@ -143,5 +137,5 @@ func RunByType(
 	if err != nil {
 		return err
 	}
-	return r.Run(ctx, c, defaults, tools, input, attachments, gate, emit)
+	return r.Run(ctx, m, req, tools, gate, emit)
 }

@@ -23,15 +23,24 @@ import (
 //     unknown-rate models rather than showing $0.00,
 //     which would be misleading.
 //   - CostPerMTokOut  optional USD price per million output tokens.
+//   - CostPerMTokCacheRead, CostPerMTokCacheWrite  optional USD prices per
+//     million input tokens read from, or written to, the prompt cache.
+//     Nil prices those tokens at CostPerMTokIn.
 //   - PricedAt        optional ISO date for when costs were last
 //     verified. Helps reviewers spot stale data.
+//   - PriceSource     names where rates came from when neither
+//     models.json nor the provider's own list set them, such as
+//     "openrouter". Empty means they did.
 type Model struct {
-	ID             string   `json:"id"`
-	ContextTokens  int      `json:"contextTokens"`
-	Multimodal     bool     `json:"multimodal,omitempty"`
-	CostPerMTokIn  *float64 `json:"costPerMTokIn,omitempty"`
-	CostPerMTokOut *float64 `json:"costPerMTokOut,omitempty"`
-	PricedAt       string   `json:"pricedAt,omitempty"`
+	ID                    string   `json:"id"`
+	ContextTokens         int      `json:"contextTokens"`
+	Multimodal            bool     `json:"multimodal,omitempty"`
+	CostPerMTokIn         *float64 `json:"costPerMTokIn,omitempty"`
+	CostPerMTokOut        *float64 `json:"costPerMTokOut,omitempty"`
+	CostPerMTokCacheRead  *float64 `json:"costPerMTokCacheRead,omitempty"`
+	CostPerMTokCacheWrite *float64 `json:"costPerMTokCacheWrite,omitempty"`
+	PricedAt              string   `json:"pricedAt,omitempty"`
+	PriceSource           string   `json:"priceSource,omitempty"`
 }
 
 // Catalog is the parsed shape of models.json: a map from provider name
@@ -108,12 +117,8 @@ func (c Catalog) HasCost(id string) bool {
 // distinguish "free / unknown" from "non-zero cost." Rates are
 // per-million-tokens; this method does the divide.
 //
-// Cost does not differentiate between cached and uncached input tokens
-// (Anthropic charges 10% for cache reads, 125% for cache writes); the
-// usage parameter is the single InputTokens / OutputTokens pair
-// returned by the provider, so the calculation assumes the uncached
-// rate. Real-world cost may be lower for prompt-cached workloads;
-// the meter overestimates, which is the safer error to display.
+// Cost prices every input token at the uncached rate. The front-end's
+// costFor applies the cache rates.
 func (c Catalog) Cost(id string, inputTokens, outputTokens int) float64 {
 	m, ok := c.find(id)
 	if !ok || m.CostPerMTokIn == nil || m.CostPerMTokOut == nil {

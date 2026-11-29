@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cloudwego/eino/components/tool"
+	"github.com/shakfu/gilda/tool"
 
 	"github.com/shakfu/margo/pkg/margo/rag"
 )
@@ -22,13 +22,13 @@ func (s *stubSearch) Search(_ context.Context, q string, k int) ([]rag.QueryResu
 	return s.results, s.err
 }
 
-func invokeJSON(t *testing.T, tt tool.InvokableTool, args string) string {
+func invokeJSON(t *testing.T, tt tool.Tool, args string) string {
 	t.Helper()
-	out, err := tt.InvokableRun(context.Background(), args)
+	out, err := tt.Run(context.Background(), []byte(args))
 	if err != nil {
-		t.Fatalf("InvokableRun: %v", err)
+		t.Fatalf("Run: %v", err)
 	}
-	return out
+	return out.Output
 }
 
 func TestSearchKnowledgeFormatsResults(t *testing.T) {
@@ -84,8 +84,8 @@ func TestSearchKnowledgePublishesHits(t *testing.T) {
 	var got []StepEvent
 	emit := func(ev StepEvent) { got = append(got, ev) }
 	ctx := WithStepEmitter(context.Background(), emit)
-	if _, err := tt.InvokableRun(ctx, `{"query":"alpha"}`); err != nil {
-		t.Fatalf("InvokableRun: %v", err)
+	if _, err := tt.Run(ctx, []byte(`{"query":"alpha"}`)); err != nil {
+		t.Fatalf("Run: %v", err)
 	}
 
 	var retrieve *StepEvent
@@ -119,7 +119,7 @@ func TestSearchKnowledgeNoEmitterIsHarmless(t *testing.T) {
 		{Document: rag.Document{Content: "x", Metadata: map[string]string{"source": "/a"}}, Score: 0.1},
 	}}
 	tt := SearchKnowledgeTool(p)
-	if _, err := tt.InvokableRun(context.Background(), `{"query":"alpha"}`); err != nil {
-		t.Fatalf("InvokableRun without emitter: %v", err)
+	if _, err := tt.Run(context.Background(), []byte(`{"query":"alpha"}`)); err != nil {
+		t.Fatalf("Run without emitter: %v", err)
 	}
 }

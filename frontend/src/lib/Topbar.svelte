@@ -35,6 +35,15 @@
   // Mark estimates only when they sit beside billed lines; an all-estimate
   // chat is covered by the badge tooltip.
   let markEstimates = $derived(costs.entries.some((e) => e.billed) && costs.entries.some((e) => !e.billed));
+  // Estimated entries whose rates came from a third-party list.
+  let sourced = $derived(costs.entries.filter((e) => !e.billed && e.priced && e.priceSource));
+
+  function estimateTitle(e: { priceSource?: string }): string {
+    return e.priceSource ? `Estimated from rates in ${sourceName(e.priceSource)}'s model list` : 'Estimated from catalog rates';
+  }
+  function sourceName(s: string): string {
+    return s === 'openrouter' ? 'OpenRouter' : s;
+  }
 
   function toggleLeft() {
     settings.update((s) => ({ ...s, showLeft: !s.showLeft }));
@@ -62,7 +71,7 @@
         use:melt={$costTrigger}
         title={costs.billed
           ? 'USD billed by the provider for this chat. Click for the per-model split.'
-          : 'Approximate USD cost for this chat. Turns whose provider reports the billed amount (OpenRouter) use it; the rest are priced per turn at catalog rates, which exclude prompt-cache discounts and so overestimate. Click for the per-model split.'}
+          : 'Approximate USD cost for this chat. Turns whose provider reports the billed amount (OpenRouter) use it; the rest are priced per turn at catalog rates. Cached prompt tokens use the catalog cache rates where listed, else the input rate. Click for the per-model split.'}
       >
         {formatCost(costs.total)}{costs.partial ? '+' : ''}
         {#if costs.multiProvider}
@@ -89,7 +98,7 @@
                 {e.tokensIn.toLocaleString()} in / {e.tokensOut.toLocaleString()} out
               </span>
               <span class="w-16 text-right whitespace-nowrap">
-                {#if e.priced}<span title={e.billed ? 'Billed by the provider' : 'Estimated from catalog rates'}>{markEstimates && !e.billed ? '~' : ''}{formatCost(e.cost)}</span>{:else if e.cost > 0}<span title="Some turns have no billed cost and no catalog rate">{formatCost(e.cost)}+</span>{:else}<span class="text-fg-faint" title="No rates declared for this model in the catalog">no rate</span>{/if}
+                {#if e.priced}<span title={e.billed ? 'Billed by the provider' : estimateTitle(e)}>{markEstimates && !e.billed ? '~' : ''}{!e.billed && e.priceSource ? '*' : ''}{formatCost(e.cost)}</span>{:else if e.cost > 0}<span title="Some turns have no billed cost and no catalog rate">{formatCost(e.cost)}+</span>{:else}<span class="text-fg-faint" title="No rates declared for this model in the catalog">no rate</span>{/if}
               </span>
             </div>
           {/each}
@@ -100,6 +109,9 @@
           {/if}
           {#if markEstimates}
             <div class="text-fg-faint mt-1">~ estimated from catalog rates; the rest is billed.</div>
+          {/if}
+          {#if sourced.length > 0}
+            <div class="text-fg-faint mt-1">* rates from {[...new Set(sourced.map((e) => sourceName(e.priceSource!)))].join(', ')}'s model list, not the provider's.</div>
           {/if}
           {#if costs.partial}
             <div class="text-fg-faint mt-1">Total is a floor: some turns have no rate.</div>

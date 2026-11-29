@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,9 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/cloudwego/eino/components/tool"
-	toolutils "github.com/cloudwego/eino/components/tool/utils"
-	"github.com/cloudwego/eino/schema"
+	"github.com/shakfu/gilda/tool"
 )
 
 // webFetchDefaultMaxBytes caps a single fetch at ~256KB of text. The number
@@ -121,44 +120,74 @@ func validateFetchURL(u *url.URL) error {
 }
 
 type webFetchArgs struct {
-	URL      string `json:"url" jsonschema:"description=Absolute http(s) URL to fetch"`
-	MaxBytes int    `json:"max_bytes,omitempty" jsonschema:"description=Optional truncation cap in bytes; defaults to 262144"`
+	URL      string `json:"url"`
+	MaxBytes int    `json:"max_bytes,omitempty"`
 }
 
-// WebFetchTool fetches an http(s) URL and streams the response body in
-// chunks. HTML content is best-effort reduced to readable text (scripts and
-// styles stripped, tags removed, whitespace collapsed); other content types
-// stream through unchanged. The body is truncated to MaxBytes (default
-// ~256KB) before chunking so the agent can't pull an unbounded payload into
-// its next prompt.
-func WebFetchTool(opts WebFetchOptions) tool.StreamableTool {
+// WebFetchTool fetches an http(s) URL and returns its body as text. HTML is best-effort
+// reduced to readable text (scripts and styles stripped, tags removed, whitespace
+// collapsed); other text types pass through unchanged. The body is truncated to MaxBytes
+// (default ~256KB) so the agent can't pull an unbounded payload into its next prompt.
+// Each chunk is published as a StepToolStream event as it arrives.
+func WebFetchTool(opts WebFetchOptions) tool.Tool {
 	client := newWebFetchClient(opts.AllowPrivateNetwork)
-	fn := func(ctx context.Context, in webFetchArgs) (*schema.StreamReader[string], error) {
-		return streamWebFetch(ctx, in, client)
-	}
-	t, err := toolutils.InferStreamTool(
-		"web_fetch",
-		"Fetches an http(s) URL and streams its body back as text. Use for reading webpages, public docs, or any HTTP-served text content. HTML is reduced to readable text; binary or non-text responses are rejected. Only publicly routable addresses are reachable: loopback, LAN, and link-local addresses are refused.",
-		fn,
-	)
+	t, err := tool.New(tool.Def{
+		Name:        "web_fetch",
+		Description: "Fetches an http(s) URL and returns its body as text. Use for reading webpages, public docs, or any HTTP-served text content. HTML is reduced to readable text; binary or non-text responses are rejected. Only publicly routable addresses are reachable: loopback, LAN, and link-local addresses are refused.",
+		Schema: object(map[string]any{
+			"url":       prop("string", "Absolute http(s) URL to fetch"),
+			"max_bytes": prop("integer", "Optional truncation cap in bytes; defaults to 262144"),
+		}, "url"),
+		Paths: func(json.RawMessage) ([]string, error) { return nil, nil },
+		Hosts: func(args json.RawMessage) ([]string, error) {
+			var in webFetchArgs
+			if err := json.Unmarshal(args, &in); err != nil {
+				return nil, err
+			}
+			h, err := tool.HostOf(strings.TrimSpace(in.URL))
+			if err != nil {
+				return nil, err
+			}
+			return []string{h}, nil
+		},
+		Label: func(args json.RawMessage) string {
+			var in webFetchArgs
+			_ = json.Unmarshal(args, &in)
+			return "fetch " + in.URL
+		},
+		Run: func(ctx context.Context, args json.RawMessage) (tool.Result, error) {
+			var in webFetchArgs
+			if err := json.Unmarshal(args, &in); err != nil {
+				return tool.Result{}, err
+			}
+			out, err := fetchWeb(ctx, in, client, func(chunk string) {
+				PublishStep(ctx, StepEvent{Kind: StepToolStream, Name: "web_fetch", Text: chunk})
+			})
+			if err != nil && out != "" && ctx.Err() == nil {
+				// A failure after some of the body arrived: the model sees both.
+				return tool.Result{Output: out + "\n\nError: " + err.Error(), Failed: true}, nil
+			}
+			return tool.Result{Output: out}, err
+		},
+	})
 	if err != nil {
-		// InferStreamTool only fails on bad reflection of the args type — a
-		// programmer error in this fixed definition.
-		panic(err)
+		panic(err) // a fixed definition
 	}
 	return t
 }
 
-func streamWebFetch(ctx context.Context, in webFetchArgs, client *http.Client) (*schema.StreamReader[string], error) {
+// fetchWeb fetches in.URL, passes each chunk of text to send as it arrives, and returns the
+// text. On a read error after the first chunk it returns the text so far with the error.
+func fetchWeb(ctx context.Context, in webFetchArgs, client *http.Client, send func(string)) (string, error) {
 	if strings.TrimSpace(in.URL) == "" {
-		return nil, fmt.Errorf("url is required")
+		return "", fmt.Errorf("url is required")
 	}
 	parsed, err := url.Parse(strings.TrimSpace(in.URL))
 	if err != nil {
-		return nil, fmt.Errorf("parse url: %w", err)
+		return "", fmt.Errorf("parse url: %w", err)
 	}
 	if err := validateFetchURL(parsed); err != nil {
-		return nil, err
+		return "", err
 	}
 	maxBytes := in.MaxBytes
 	if maxBytes <= 0 {
@@ -166,90 +195,78 @@ func streamWebFetch(ctx context.Context, in webFetchArgs, client *http.Client) (
 	}
 
 	fetchCtx, cancel := context.WithTimeout(ctx, webFetchTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
-		cancel()
-		return nil, fmt.Errorf("build request: %w", err)
+		return "", fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("User-Agent", "margo-web-fetch/1.0")
 	req.Header.Set("Accept", "text/html,text/plain,application/json,text/*;q=0.9,*/*;q=0.1")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		cancel()
-		return nil, fmt.Errorf("fetch: %w", err)
+		return "", fmt.Errorf("fetch: %w", err)
 	}
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {
-		resp.Body.Close()
-		cancel()
-		return nil, fmt.Errorf("http %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+		return "", fmt.Errorf("http %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
 	}
 
 	ctype := strings.ToLower(resp.Header.Get("Content-Type"))
 	if !isTextContentType(ctype) {
-		resp.Body.Close()
-		cancel()
-		return nil, fmt.Errorf("non-text content type: %s", ctype)
+		return "", fmt.Errorf("non-text content type: %s", ctype)
 	}
-	isHTML := strings.Contains(ctype, "html")
 
-	sr, sw := schema.Pipe[string](4)
-	go func() {
-		// One cancel covers both the http request and the read loop. Close
-		// the body before cancel so the underlying transport can clean up.
-		defer cancel()
-		defer resp.Body.Close()
-		defer sw.Close()
+	var out strings.Builder
+	emit := func(s string) {
+		out.WriteString(s)
+		send(s)
+	}
+	truncated := func() { emit(fmt.Sprintf("\n\n[truncated at %d bytes]", maxBytes)) }
+	limited := io.LimitReader(resp.Body, int64(maxBytes)+1)
 
-		limited := io.LimitReader(resp.Body, int64(maxBytes)+1)
-		// For HTML we need the full payload before we can reliably strip
-		// tags (a chunk boundary may fall inside a tag). For plain text /
-		// JSON we can stream chunk-by-chunk without buffering. Both paths
-		// honour the maxBytes cap.
-		if isHTML {
-			body, _ := io.ReadAll(limited)
-			truncated := len(body) > maxBytes
-			if truncated {
-				body = body[:maxBytes]
-			}
-			text := htmlToText(string(body))
-			emitChunks(sw, text, webFetchChunkBytes)
-			if truncated {
-				sw.Send(fmt.Sprintf("\n\n[truncated at %d bytes]", maxBytes), nil)
-			}
-			return
+	// HTML needs the whole payload before tags can be stripped, since a chunk boundary may
+	// fall inside a tag. Other text is passed on chunk by chunk. Both honour maxBytes.
+	if strings.Contains(ctype, "html") {
+		body, err := io.ReadAll(limited)
+		if err != nil {
+			return "", fmt.Errorf("read: %w", err)
 		}
+		cut := len(body) > maxBytes
+		if cut {
+			body = body[:maxBytes]
+		}
+		text := htmlToText(string(body))
+		for i := 0; i < len(text); i += webFetchChunkBytes {
+			emit(text[i:min(i+webFetchChunkBytes, len(text))])
+		}
+		if cut {
+			truncated()
+		}
+		return out.String(), nil
+	}
 
-		buf := make([]byte, webFetchChunkBytes)
-		read := 0
-		for {
-			n, rerr := limited.Read(buf)
-			if n > 0 {
-				toSend := n
-				if read+n > maxBytes {
-					toSend = maxBytes - read
-				}
-				if toSend > 0 {
-					if closed := sw.Send(string(buf[:toSend]), nil); closed {
-						return
-					}
-					read += toSend
-				}
-				if read >= maxBytes {
-					sw.Send(fmt.Sprintf("\n\n[truncated at %d bytes]", maxBytes), nil)
-					return
-				}
+	buf := make([]byte, webFetchChunkBytes)
+	read := 0
+	for {
+		n, rerr := limited.Read(buf)
+		if n > 0 {
+			if take := min(n, maxBytes-read); take > 0 {
+				emit(string(buf[:take]))
+				read += take
 			}
-			if rerr == io.EOF {
-				return
-			}
-			if rerr != nil {
-				sw.Send("", rerr)
-				return
+			if read >= maxBytes {
+				truncated()
+				return out.String(), nil
 			}
 		}
-	}()
-	return sr, nil
+		if rerr == io.EOF {
+			return out.String(), nil
+		}
+		if rerr != nil {
+			return out.String(), fmt.Errorf("read: %w", rerr)
+		}
+	}
 }
 
 // isTextContentType returns true for content types the agent can reasonably
@@ -267,18 +284,6 @@ func isTextContentType(ctype string) bool {
 		return true
 	}
 	return false
-}
-
-func emitChunks(sw *schema.StreamWriter[string], s string, chunkSize int) {
-	for i := 0; i < len(s); i += chunkSize {
-		end := i + chunkSize
-		if end > len(s) {
-			end = len(s)
-		}
-		if closed := sw.Send(s[i:end], nil); closed {
-			return
-		}
-	}
 }
 
 // Go's RE2 doesn't support backreferences, so script/style are matched with

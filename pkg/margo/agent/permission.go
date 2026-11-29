@@ -3,8 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-
-	"github.com/cloudwego/eino/compose"
 )
 
 // ReadOnlyTools is the set of tools that don't require a user-approval
@@ -40,9 +38,8 @@ func AllowsAlwaysApprove(name string) bool {
 	return !NoAlwaysApproveTools[name]
 }
 
-// ErrPermissionDenied is returned by the middleware when the user denies a
-// tool invocation. Surfaces as a tool_result with isError=true through the
-// existing ToolCallbackHandler.OnError path.
+// ErrPermissionDenied matches the error a denied call returns to the
+// model; the call's tool_result is flagged as an error.
 var ErrPermissionDenied = errors.New("user denied permission to invoke tool")
 
 // PermissionGate is consulted before each invocation of a non-read-only
@@ -60,52 +57,3 @@ var ErrPermissionDenied = errors.New("user denied permission to invoke tool")
 // Must respect ctx — return promptly when the parent stream is cancelled
 // so the React loop can unwind.
 type PermissionGate func(ctx context.Context, toolName, arguments string) (approved bool, err error)
-
-// permissionMiddleware wraps each invokable tool call in a permission
-// check. Read-only tools (per ReadOnlyTools) skip the gate. When the gate
-// is nil, every call proceeds — used by tests and by entrypoints that
-// don't have a UI to prompt.
-func permissionMiddleware(gate PermissionGate) compose.ToolMiddleware {
-	return compose.ToolMiddleware{
-		Invokable: func(next compose.InvokableToolEndpoint) compose.InvokableToolEndpoint {
-			return func(ctx context.Context, in *compose.ToolInput) (*compose.ToolOutput, error) {
-				if gate == nil || (in != nil && ReadOnlyTools[in.Name]) {
-					return next(ctx, in)
-				}
-				name, args := "", ""
-				if in != nil {
-					name = in.Name
-					args = in.Arguments
-				}
-				ok, err := gate(ctx, name, args)
-				if err != nil {
-					return nil, err
-				}
-				if !ok {
-					return nil, ErrPermissionDenied
-				}
-				return next(ctx, in)
-			}
-		},
-		Streamable: func(next compose.StreamableToolEndpoint) compose.StreamableToolEndpoint {
-			return func(ctx context.Context, in *compose.ToolInput) (*compose.StreamToolOutput, error) {
-				if gate == nil || (in != nil && ReadOnlyTools[in.Name]) {
-					return next(ctx, in)
-				}
-				name, args := "", ""
-				if in != nil {
-					name = in.Name
-					args = in.Arguments
-				}
-				ok, err := gate(ctx, name, args)
-				if err != nil {
-					return nil, err
-				}
-				if !ok {
-					return nil, ErrPermissionDenied
-				}
-				return next(ctx, in)
-			}
-		},
-	}
-}

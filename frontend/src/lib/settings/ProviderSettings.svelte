@@ -10,6 +10,7 @@
   import { RefreshModels } from '../../../wailsjs/go/main/App.js';
   import { writeKey, type SettingsScope } from './writeKey';
   import { tierAllows } from '../tier';
+  import { samplingSupported, type SamplingParam } from '../sampling';
 
   interface Props {
     providers?: string[];
@@ -28,6 +29,8 @@
   }: Props = $props();
 
   let display = $derived(mode === 'workspace' ? $effectiveSettings : $settings);
+  // A control the provider's API rejects is disabled; requests omit its value.
+  const off = (p: SamplingParam) => !samplingSupported(display.provider, p);
 
   function write<K extends keyof WorkspaceOverrides>(key: K, value: WorkspaceOverrides[K]) {
     writeKey(mode, key, value);
@@ -226,32 +229,32 @@
     <label class="field">
       <div class="flex justify-between">
         <span>Temperature</span>
-        <span class="text-fg-faint">{display.temperature ?? 'default'}</span>
+        <span class="text-fg-faint">{off('temperature') ? `not supported by ${display.provider}` : display.temperature ?? 'default'}</span>
       </div>
       <div class="flex items-center gap-2">
         <input
           type="range" min="0" max="2" step="0.05"
           value={display.temperature ?? 1}
           oninput={(e) => write('temperature', parseFloat(e.currentTarget.value))}
-          disabled={busy} class="flex-1"
+          disabled={busy || off('temperature')} class="flex-1"
         />
-        <button class="mini-btn" onclick={() => write('temperature', null)} disabled={busy} title="Use provider default">reset</button>
+        <button class="mini-btn" onclick={() => write('temperature', null)} disabled={busy || off('temperature')} title="Use provider default">reset</button>
       </div>
     </label>
 
     <label class="field">
       <div class="flex justify-between">
         <span>Top-p</span>
-        <span class="text-fg-faint">{display.topP ?? 'default'}</span>
+        <span class="text-fg-faint">{off('topP') ? `not supported by ${display.provider}` : display.topP ?? 'default'}</span>
       </div>
       <div class="flex items-center gap-2">
         <input
           type="range" min="0" max="1" step="0.01"
           value={display.topP ?? 1}
           oninput={(e) => write('topP', parseFloat(e.currentTarget.value))}
-          disabled={busy} class="flex-1"
+          disabled={busy || off('topP')} class="flex-1"
         />
-        <button class="mini-btn" onclick={() => write('topP', null)} disabled={busy}>reset</button>
+        <button class="mini-btn" onclick={() => write('topP', null)} disabled={busy || off('topP')}>reset</button>
       </div>
     </label>
 
@@ -267,8 +270,8 @@
 
     {#if tierAllows($settings.uiTier, 'stopSequences')}
       <label class="field">
-        <span>Stop sequences (comma-separated)</span>
-        <input type="text" class="text-input" bind:value={stopText} onblur={commitStopSequences} disabled={busy} />
+        <span>Stop sequences (comma-separated){off('stopSequences') ? ` - not supported by ${display.provider}` : ''}</span>
+        <input type="text" class="text-input" bind:value={stopText} onblur={commitStopSequences} disabled={busy || off('stopSequences')} />
       </label>
     {/if}
   </div>

@@ -7,7 +7,7 @@
 import { get } from 'svelte/store';
 import { chats, activeChatId, settings } from './stores';
 import { uuid } from './persistence';
-import { type AgentStep, type Message, type RetrievalHit, type Usage } from './types';
+import { type AgentStep, type Message, type Native, type RetrievalHit, type Usage } from './types';
 
 export function newChat(): string {
   const id = uuid();
@@ -221,6 +221,18 @@ export function updateLastStepResult(id: string, name: string, result: string, i
       }
       messages[messages.length - 1] = { ...last, steps };
       return { ...c, messages, updatedAt: Date.now() };
+    })
+  );
+}
+
+// setLastNative records the provider payload of the chat's last (assistant) message.
+export function setLastNative(id: string, native: Native) {
+  chats.update(cs =>
+    cs.map(c => {
+      if (c.id !== id || c.messages.length === 0) return c;
+      const messages = [...c.messages];
+      messages[messages.length - 1] = { ...messages[messages.length - 1], native };
+      return { ...c, messages };
     })
   );
 }

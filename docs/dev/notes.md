@@ -13,9 +13,9 @@ const DOMPurify = createDOMPurify(window as unknown as Window);
 
 No change required while the only consumer is the Wails webview.
 
-## 6. Eino integration — incremental adoption
+## 6. Agent and tool layer
 
-We adopted Eino as a hard dependency (~10MB binary, ~117 transitive packages) but only use ~10% of its surface (the `ToolCallingChatModel` adapter pattern + the pre-built ReAct loop). To justify the dep weight, work through the items below in order. Each subitem is independently shippable; treat the ordering as a recommendation, not a hard chain.
+This section began as a plan to use more of Eino. margo has since dropped Eino: agent runs use gilda's agent loop (see CHANGELOG [Unreleased] and `agents_and_tools.md`). Items that relied on an Eino API are closed or restated below. Each open item is independently shippable.
 
 ### 6.3 Context-window management — follow-ups
 
@@ -23,13 +23,11 @@ Drop-oldest variant shipped (see CHANGELOG). Deferred: summarisation-instead-of-
 
 ### 6.4 Streaming tools — **done**
 
-Shipped (see CHANGELOG): `StepToolStream` event kind, `OnEndWithStreamOutput` wiring in `StreamReact`, `web_fetch` as the first streamable tool, and a live monospace region in the step card. Follow-ups when demand surfaces: additional streamable tools (`run_shell_command` would gate behind permissions; `tail_log` once file-reading tools land), and richer rendering (e.g. ANSI colour for shell output).
+Shipped (see CHANGELOG): `StepToolStream` event kind, `OnEndWithStreamOutput` wiring in `StreamReact`, `web_fetch` as the first streamable tool, and a live monospace region in the step card. Since the move to gilda, a tool publishes its chunks with `PublishStep` rather than implementing Eino's `StreamableTool`; `web_fetch` is still the only one. Follow-ups when demand surfaces: additional streaming tools (`run_shell_command` would gate behind permissions; `tail_log` once file-reading tools land), and richer rendering (e.g. ANSI colour for shell output).
 
-### 6.5 Custom graphs (`compose.Graph`)
+### 6.5 Custom graphs — **closed**
 
-This is Eino's actual value prop and where we currently get nothing. First custom graph worth building: **plan-then-execute**. A planner node generates a structured task list, a worker node executes each step with tools, a reducer node summarises. Demonstrate by replacing the single ReAct loop with a graph for a specific user-visible feature (e.g. "summarise this PDF", "refactor this file"). Once one graph is in place, additional workflows are cheap.
-
-Plan-then-execute shipped on ADK's `planexecute` prebuilt instead (`/agent-plan`; see "Adding a runner" in `docs/dev/agents_and_tools.md`). A raw graph remains an option for shapes ADK does not cover. Pointers: `compose.NewGraph[I, O]()`, `AddChatModelNode`, `AddToolsNode`, `AddLambdaNode`, `AddBranch`, `Compile`.
+Plan-then-execute shipped as `/agent-plan`, first on Eino ADK's `planexecute`, now on gilda's agent loop (`plan_runner.go`). A new control-flow shape is a new runner; see "Adding a runner" in `agents_and_tools.md`.
 
 ### 6.6 RAG: embedding + indexer + retriever
 
@@ -39,9 +37,9 @@ Practical entry: "ask about this folder/file/PDF". Multi-week project — scope 
 
 - `pkg/margo/rag/` — interfaces + glue.
 
-- An `eino/components/embedding.Embedder` implementation wrapping an embedding model.
+- `rag.Embedder` (`embedder.go`), wrapping an embedding model.
 
-- `eino/components/indexer.Indexer` and `retriever.Retriever` implementations parameterised by a `VectorStore` interface (`Upsert`, `Query`, `Delete`, `List`).
+- `rag.VectorStore` (`store.go`: `Upsert`, `Query`, `Delete`, `List`), with `rag.Indexer` composing loader, chunker, embedder and store.
 
 - Two `VectorStore` backends:
 
@@ -51,9 +49,9 @@ Practical entry: "ask about this folder/file/PDF". Multi-week project — scope 
 
 - Backend selection lives in `Settings` (per-app or per-collection); UI gets a backend picker in the knowledge-sources panel.
 
-**Embedder.** Start with OpenAI `text-embedding-3-small` via `eino-ext/components/embedding/openai` (or a thin hand-rolled wrapper on the existing OpenAI SDK). Pluggable for Ollama (`mxbai-embed-large`, `nomic-embed-text`) and Anthropic Voyage later. The `Embedder` interface is shared across backends so the same vectors work in either store.
+**Embedder.** Start with OpenAI `text-embedding-3-small` through a thin wrapper on the OpenAI SDK. Pluggable for Ollama (`mxbai-embed-large`, `nomic-embed-text`) and Anthropic Voyage later. The `Embedder` interface is shared across backends so the same vectors work in either store.
 
-**Document loader.** `eino-ext` has PDF / web / markdown loaders. Chunking strategy: start with recursive-character (~800 tokens, 100 overlap) and revisit per content type.
+**Document loader.** PDF and web loaders are still to do (step 5 below); `eino-ext` had them, but margo no longer depends on Eino. Chunking strategy: start with recursive-character (~800 tokens, 100 overlap) and revisit per content type.
 
 **UI.** "Knowledge sources" right-pane section listing indexed files/folders, with re-index controls and backend indicator (local chromem-go vs. remote Qdrant). Step events get a new `StepRetrieve` kind for showing which docs the agent pulled, with title + score + clickable source.
 
@@ -113,19 +111,19 @@ Reopen this option if `go-faiss` ever ships a pure-Go fallback or if margo grows
 
 ### 6.7 Multi-agent (host + specialists)
 
-`flow/agent/multiagent/host` lets a "host" agent route to specialist agents (e.g. coder, researcher, summariser). Each specialist is itself a ReAct agent with its own tool set. Useful when tool counts grow past ~10 and a single ReAct loop starts mis-selecting. Requires UI design for nested agent activity (collapsible specialist sections in the assistant bubble). Defer until tool count or task complexity demands it.
+A "host" agent routes to specialist agents (e.g. coder, researcher, summariser), each a tool-using agent with its own tool set. gilda's `agent.Task` is the building block: a tool that runs a subagent on a self-contained task and returns only its final answer, with its usage added to the caller's. Eino's `flow/agent/multiagent/host` was the original plan. Useful when tool counts grow past ~10 and a single ReAct loop starts mis-selecting. Requires UI design for nested agent activity (collapsible specialist sections in the assistant bubble). Defer until tool count or task complexity demands it.
 
 ### 6.8 Prompt templates (`components/prompt`)
 
-Replace the raw system-prompt textarea with `prompt.FromMessages` + `MessagesPlaceholder` for variable interpolation (Jinja2 via gonja — already in our binary). Lower priority because the current free-form system prompt works; only worth doing if we add structured per-chat variables (user name, project context, role).
+Replace the raw system-prompt textarea with a template that interpolates variables; `text/template` covers it. The original plan, Eino's `components/prompt` with Jinja2 via gonja, left with Eino. Lower priority because the current free-form system prompt works; only worth doing if we add structured per-chat variables (user name, project context, role).
 
-### 6.9 Native JSON Schema flow
+### 6.9 Native JSON Schema flow — **closed**
 
-`agent.Adapter.toolInfoToDef` round-trips schemas via JSON. Use `schema.NewParamsOneOfByJSONSchema` and pass the schema through the typed pathway instead. Tiny cleanup; do as part of any other adapter work, not standalone.
+The Eino adapter that round-tripped schemas through JSON is gone. Tool schemas pass to gilda as `map[string]any` and reach the provider unchanged.
 
 ### 6.10 Tool middleware — remaining slices
 
-Permission prompts + trusted-tools UI shipped (see CHANGELOG). Remaining cross-cutting middleware uses (not yet built; pursue when demand surfaces):
+Permission prompts + trusted-tools UI shipped (see CHANGELOG). The permission gate is each gilda agent's `Approve`; other cross-cutting behaviour wraps the `tool.Tool`, as `abortable` does for cancellation (`agent/loop.go`). Remaining uses (not yet built; pursue when demand surfaces):
 
 - **Logging / tracing**: a middleware that logs invocation name + args + duration to a sink. Useful for debugging agent runs in production.
 
@@ -133,15 +131,15 @@ Permission prompts + trusted-tools UI shipped (see CHANGELOG). Remaining cross-c
 
 ### 6.11 ToolReturnDirectly
 
-`react.AgentConfig.ToolReturnDirectly` short-circuits the loop for tools whose result IS the answer (e.g. `lookup_definition`). Saves a model turn on those calls. Apply selectively per-tool when the optimisation is worth it; not a generic improvement.
+Eino's `react.AgentConfig.ToolReturnDirectly` short-circuited the loop for tools whose result IS the answer (e.g. `lookup_definition`), saving a model turn on those calls. gilda has no equivalent. The plan runner's planner shows one way: a one-turn agent (`MaxTurns: 1`) whose tool records its result. Apply selectively per-tool when the optimisation is worth it; not a generic improvement.
 
 ### 6.12 Enhanced (multi-modal) tools
 
-`tool.EnhancedInvokableTool` returns `*schema.ToolResult` carrying text, images, audio, video, files. Useful once we have tools that produce non-text output (screenshot, generated chart, file attachment). UI requires extending `AgentStep` and adding renderers for each media type. Defer until we have a tool that needs it.
+gilda's `tool.Result` carries `Images` to the model, sent only to a model that accepts images. No margo tool returns images yet, and MCP image content is still flattened to a text marker (`mcp/adapter.go`). The UI would need `AgentStep` extended and a renderer per media type. Defer until we have a tool that needs it.
 
-### 6.13 Eino ADK
+### 6.13 Eino ADK — **closed**
 
-The newer `adk/` package layers higher-level agent abstractions on top of the components we're using. API is younger and may shift; revisit after the items above land.
+Adopted for the runners (§9.4b), then replaced by gilda's agent loop.
 
 ## 7. File / image attachments as input
 
@@ -195,9 +193,9 @@ After 8.1 / 8.2 see real use. Reuses the same data model with `Agent.composedOf:
 
 - **Pipeline** (sequential): `A → output → B → output → user`.
 
-- **Host / specialists** (hierarchical): host routes to A or B per request. Maps to Eino's `flow/agent/multiagent/host` (existing TODO #6.7 collapses into this).
+- **Host / specialists** (hierarchical): host routes to A or B per request. Builds on gilda's `agent.Task` (existing TODO #6.7 collapses into this).
 
-This is also where TODO #6.5 (custom graphs / plan-then-execute) lands naturally — a planner agent is one whose runner is a `compose.Graph` instead of a ReAct loop. Discriminator field
+A planner agent is one with its own runner, as `/agent-plan` is. Discriminator field
 (`composition: "pipeline" | "host"`) introduced in 8.3.
 
 ## 9. Slash-command activation model
@@ -263,7 +261,9 @@ Follow-ups when demand surfaces:
 
 - **Presets (Option B), if requested.** If users miss the one-click bundling, reintroduce as a UX-only shortcut: clicking a Preset sets the chat's persona AND writes a workspace-level enabledTools list. No runtime status, no new Wails surface — pure store mutation. Deferred unless asked.
 
-### 9.4b Adopt Eino ADK as the runner substrate — **done**
+### 9.4b Adopt Eino ADK as the runner substrate — **done, since superseded**
+
+**Superseded.** The runners moved from Eino ADK to gilda's agent loop, and Eino was removed (see CHANGELOG [Unreleased]). The record below describes the ADK design.
 
 Shipped (see CHANGELOG). ReactRunner now runs on `adk.ChatModelAgent` + `adk.Runner`; `StreamReact` is a thin compat wrapper. Permission middleware plugged into `adk.ToolsConfig` unchanged (same `compose.ToolMiddleware` shape); budget rewriter migrated to `adk.AgentMiddleware.BeforeChatModel`. Legacy hand-rolled callback handlers, `streamHasToolCall`, and the mid-loop streaming workaround retired — ADK's `ChatModelAgent` handles them natively. Existing tests pass without modification on the new substrate.
 
@@ -325,11 +325,11 @@ Flip the default `RunnerReact` factory to the ADK-backed implementation. Delete 
 
 ### 9.5 Plan-execute runner — **done**
 
-Shipped (see CHANGELOG). `pkg/margo/agent/plan_runner.go` wraps `adk/prebuilt/planexecute.New` with planner / executor / replanner sub-agents sharing the margo Adapter. Registered as `RunnerPlan`; backs `/agent-plan <task>`. Collapses §6.5.
+Shipped (see CHANGELOG). `pkg/margo/agent/plan_runner.go` wraps `adk/prebuilt/planexecute.New` with planner / executor / replanner sub-agents sharing the margo Adapter. Registered as `RunnerPlan`; backs `/agent-plan <task>`. Collapses §6.5. Now rebuilt on gilda's agent loop; see `agents_and_tools.md`.
 
 ### 9.6 Workflow runner — **done**
 
-Shipped (see CHANGELOG). `pkg/margo/agent/workflow_runner.go` wraps `adk.NewSequentialAgent` with a hard-coded drafter → critic → refiner pipeline. Registered as `RunnerWorkflow`; backs `/agent-workflow <task>`. §8.3 will re-point this at a user-configurable sub-agent chain without changing the runner's assembly shape.
+Shipped (see CHANGELOG). `pkg/margo/agent/workflow_runner.go` wraps `adk.NewSequentialAgent` with a hard-coded drafter → critic → refiner pipeline. Registered as `RunnerWorkflow`; backs `/agent-workflow <task>`. §8.3 will re-point this at a user-configurable sub-agent chain without changing the runner's assembly shape. Now three gilda agents in sequence; see `agents_and_tools.md`.
 
 ### Sequenced rollout
 
@@ -341,9 +341,11 @@ Shipped (see CHANGELOG). `pkg/margo/agent/workflow_runner.go` wraps `adk.NewSequ
 
 4. **§9.4** — Retire bundled Agent records; decide A vs B. Drop the dropdown picker.
 
-5. **§9.4b** — Adopt ADK as the runner substrate. Behavioural parity for the ReAct path; unlocks shrunk §9.5 / §9.6 / §8.3 surfaces.
+5. **§9.4b** — Adopt ADK as the runner substrate. Behavioural parity for the ReAct path; unlocks shrunk §9.5 / §9.6 / §8.3 surfaces. Superseded by step 7.
 
 6. **§9.5 / §9.6** — Add runners as prebuilt-constructor wrappers. Each is an independent slice on top of the ADK substrate.
+
+7. **Move to gilda** — Replace ADK with gilda's agent loop and remove Eino. The ReAct runner keeps its behaviour. The workflow runner passes earlier stages' output forward as text. `/agent-plan` is rebuilt on gilda, since its ADK prebuilt has no gilda equivalent. Reasoning payloads now survive tool calls within a run. See CHANGELOG [Unreleased] and `agents_and_tools.md`.
 
 ### Tradeoffs to revisit during 9.4
 
@@ -354,6 +356,8 @@ Shipped (see CHANGELOG). `pkg/margo/agent/workflow_runner.go` wraps `adk.NewSequ
 - **Workspace vs chat scope for tool enablement.** Per-workspace fits the rest of the workspace settings model and is the default. Per-chat is more granular but adds setup-per-chat friction; defer unless requested.
 
 ### Tradeoffs to revisit during 9.4b
+
+Superseded with §9.4b; kept as a record.
 
 - **ADK API stability.** TODO §6.13 originally flagged ADK as "younger and may shift". The size of the prebuilt catalog (`planexecute`, `supervisor`, `deep`) and the examples repo suggest it has stabilised, but pin the eino version and check the upstream CHANGELOG before committing. A breaking change after we delete the hand-rolled scaffolding has asymmetric cost.
 
@@ -633,11 +637,9 @@ Three shapes:
 
 **Why:** each is a one-file edit to `models.json` once the real numbers are in hand. The cache invalidates itself on any edit (fingerprint, §11 note below), so no version bump is needed.
 
-#### 11.4 Unused agent wrappers
+#### 11.4 Unused agent wrappers — **done**
 
-`agent.Chat`, `agent.ChatStream`, `agent.React` and `agent.StreamReact` have no non-test callers. Each is documented as a deliberate compatibility wrapper or smoke test, which is why the review left them; `App.Greet` was the one indefensible case and is gone.
-
-**Why:** revisit when `pkg/margo` gets a real external consumer and the public surface has to be justified. Not before.
+`agent.Chat`, `agent.ChatStream`, `agent.React` and `agent.StreamReact` were removed with Eino.
 
 ### P3 — hygiene and environment
 

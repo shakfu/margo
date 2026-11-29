@@ -12,8 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cloudwego/eino/components/tool"
-	toolutils "github.com/cloudwego/eino/components/tool/utils"
+	"github.com/shakfu/gilda/tool"
 
 	"github.com/shakfu/margo/internal/pathsafe"
 )
@@ -168,19 +167,19 @@ type QuartoOptions struct {
 // are confined to opts.OutputDir. Without that confinement a model could
 // name any path on the filesystem as `input` and have the tool write
 // model-authored bytes there before quarto ever runs.
-func QuartoRenderTool(opts QuartoOptions) tool.InvokableTool {
-	fn := func(ctx context.Context, a quartoArgs) (string, error) {
+func QuartoRenderTool(opts QuartoOptions) tool.Tool {
+	return textTool(tool.Def{
+		Name:        "quarto_render",
+		Description: "Creates and/or renders a Quarto document to the requested output format using the local `quarto` CLI. Two usage modes:\n\n1. RENDER EXISTING: pass `input` pointing to an existing `.qmd` / `.md` / `.ipynb` file (or quarto project directory). Leave `content` empty.\n2. CREATE-AND-RENDER: pass `content` with the full Quarto source (YAML frontmatter + markdown body). The tool writes it to `input` (or a temp path if `input` is omitted) and then renders. Use this mode whenever the user asks you to *make* or *generate* a document — there is no separate file-write tool, so the model must supply the source via `content`.\n\nQuarto documents use the `.qmd` extension and start with a YAML frontmatter block delimited by `---` lines that declares the title and (optionally) a `format:` map. The `format:` map keys output formats to per-format option blocks; each format takes its own keys, e.g. for HTML:\n\n---\ntitle: \"My document\"\nauthor: \"the author\"\nformat:\n  html:\n    toc: true\n    html-math-method: katex\n---\n\nfor PDF:\n\n---\ntitle: \"My document\"\nformat:\n  pdf:\n    toc: true\n    number-sections: true\n    colorlinks: true\n---\n\nMultiple formats may coexist under the same `format:` key. If the document's YAML already pins a format (or set of formats), omit the `to` argument so quarto uses what the author specified. Pass `to` only when the user explicitly asks for a different target. Supports html, pdf, docx, pptx, revealjs, beamer, latex, typst, and other pandoc targets. Returns quarto's stdout/stderr followed by an `Output file: <abs-path>` line and a `Markdown link to use verbatim in your reply: [<basename>](file://<abs-path>)` line. When telling the user where their rendered document is, paste that markdown link verbatim — do NOT replace it with a bare filename, bold text, or a relative-path link, none of which are clickable in margo's UI. Files generated via the create-and-render path land in `~/Documents/Margo/outputs/` so the user can find them in Finder/Explorer.\n\nPATH RULES: `input` and `output_dir` must stay inside that outputs directory. Absolute paths elsewhere, and `..` segments, are rejected — write the document under the outputs directory and it will render. CODE CELLS: computational cells are NOT executed by default; their source is rendered as-is. Do not rely on cell output appearing in the result.",
+		Schema: object(map[string]any{
+			"input":      prop("string", "Path to an existing input file (.qmd, .md, .ipynb) or quarto project directory. When 'content' is supplied this is the destination path the tool writes content to before rendering; defaults to a fresh temp directory + document.qmd if both 'input' and 'content' are omitted-or-input-is-omitted."),
+			"content":    prop("string", "Inline Quarto document source (YAML frontmatter + markdown body). When provided the tool writes this to 'input' (or a temp path) before rendering; this is how the model creates a new document end-to-end. Required when 'input' does not yet exist."),
+			"to":         prop("string", "Output format. One of: html, pdf, docx, pptx, odt, rtf, epub, revealjs, beamer, latex, markdown, gfm, asciidoc, typst, ipynb, jats, mediawiki, commonmark. Defaults to html."),
+			"output_dir": prop("string", "Optional directory for the rendered output, relative to the input's directory. When omitted quarto writes alongside the input."),
+		}),
+	}, func(ctx context.Context, a quartoArgs) (string, error) {
 		return runQuartoRender(ctx, a, opts)
-	}
-	t, err := toolutils.InferTool(
-		"quarto_render",
-		"Creates and/or renders a Quarto document to the requested output format using the local `quarto` CLI. Two usage modes:\n\n1. RENDER EXISTING: pass `input` pointing to an existing `.qmd` / `.md` / `.ipynb` file (or quarto project directory). Leave `content` empty.\n2. CREATE-AND-RENDER: pass `content` with the full Quarto source (YAML frontmatter + markdown body). The tool writes it to `input` (or a temp path if `input` is omitted) and then renders. Use this mode whenever the user asks you to *make* or *generate* a document — there is no separate file-write tool, so the model must supply the source via `content`.\n\nQuarto documents use the `.qmd` extension and start with a YAML frontmatter block delimited by `---` lines that declares the title and (optionally) a `format:` map. The `format:` map keys output formats to per-format option blocks; each format takes its own keys, e.g. for HTML:\n\n---\ntitle: \"My document\"\nauthor: \"the author\"\nformat:\n  html:\n    toc: true\n    html-math-method: katex\n---\n\nfor PDF:\n\n---\ntitle: \"My document\"\nformat:\n  pdf:\n    toc: true\n    number-sections: true\n    colorlinks: true\n---\n\nMultiple formats may coexist under the same `format:` key. If the document's YAML already pins a format (or set of formats), omit the `to` argument so quarto uses what the author specified. Pass `to` only when the user explicitly asks for a different target. Supports html, pdf, docx, pptx, revealjs, beamer, latex, typst, and other pandoc targets. Returns quarto's stdout/stderr followed by an `Output file: <abs-path>` line and a `Markdown link to use verbatim in your reply: [<basename>](file://<abs-path>)` line. When telling the user where their rendered document is, paste that markdown link verbatim — do NOT replace it with a bare filename, bold text, or a relative-path link, none of which are clickable in margo's UI. Files generated via the create-and-render path land in `~/Documents/Margo/outputs/` so the user can find them in Finder/Explorer.\n\nPATH RULES: `input` and `output_dir` must stay inside that outputs directory. Absolute paths elsewhere, and `..` segments, are rejected — write the document under the outputs directory and it will render. CODE CELLS: computational cells are NOT executed by default; their source is rendered as-is. Do not rely on cell output appearing in the result.",
-		fn,
-	)
-	if err != nil {
-		panic(err)
-	}
-	return t
+	})
 }
 
 func runQuartoRender(ctx context.Context, a quartoArgs, opts QuartoOptions) (string, error) {

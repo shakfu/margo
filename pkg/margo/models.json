@@ -4,25 +4,31 @@
       "id": "claude-haiku-4-5",
       "contextTokens": 200000,
       "multimodal": true,
-      "costPerMTokIn": 0.8,
-      "costPerMTokOut": 4.0,
-      "pricedAt": "2026-05-19"
+      "costPerMTokIn": 1.0,
+      "costPerMTokOut": 5.0,
+      "costPerMTokCacheRead": 0.1,
+      "costPerMTokCacheWrite": 1.25,
+      "pricedAt": "2026-11-03"
     },
     {
       "id": "claude-sonnet-4-6",
-      "contextTokens": 200000,
+      "contextTokens": 1000000,
       "multimodal": true,
       "costPerMTokIn": 3.0,
       "costPerMTokOut": 15.0,
-      "pricedAt": "2026-05-19"
+      "costPerMTokCacheRead": 0.3,
+      "costPerMTokCacheWrite": 3.75,
+      "pricedAt": "2026-11-03"
     },
     {
       "id": "claude-opus-4-7",
       "contextTokens": 1000000,
       "multimodal": true,
-      "costPerMTokIn": 15.0,
-      "costPerMTokOut": 75.0,
-      "pricedAt": "2026-05-19"
+      "costPerMTokIn": 5.0,
+      "costPerMTokOut": 25.0,
+      "costPerMTokCacheRead": 0.5,
+      "costPerMTokCacheWrite": 6.25,
+      "pricedAt": "2026-11-03"
     }
   ],
   "openai": [
@@ -32,7 +38,8 @@
       "multimodal": true,
       "costPerMTokIn": 0.2,
       "costPerMTokOut": 1.25,
-      "pricedAt": "2026-08-29"
+      "costPerMTokCacheRead": 0.02,
+      "pricedAt": "2026-11-29"
     },
     {
       "id": "gpt-5.4-mini",
@@ -40,7 +47,8 @@
       "multimodal": true,
       "costPerMTokIn": 0.75,
       "costPerMTokOut": 4.5,
-      "pricedAt": "2026-08-29"
+      "costPerMTokCacheRead": 0.075,
+      "pricedAt": "2026-11-29"
     },
     {
       "id": "gpt-5.4",
@@ -48,7 +56,8 @@
       "multimodal": true,
       "costPerMTokIn": 2.5,
       "costPerMTokOut": 15.0,
-      "pricedAt": "2026-08-29"
+      "costPerMTokCacheRead": 0.25,
+      "pricedAt": "2026-11-29"
     },
     {
       "id": "gpt-5.4-pro",
@@ -64,7 +73,8 @@
       "multimodal": true,
       "costPerMTokIn": 5.0,
       "costPerMTokOut": 30.0,
-      "pricedAt": "2026-08-29"
+      "costPerMTokCacheRead": 0.5,
+      "pricedAt": "2026-11-29"
     },
     {
       "id": "gpt-5.5-pro",
@@ -78,25 +88,32 @@
       "id": "gpt-5.6-sol",
       "costPerMTokIn": 4.0,
       "costPerMTokOut": 20.0,
-      "pricedAt": "2026-08-29"
+      "costPerMTokCacheRead": 0.4,
+      "costPerMTokCacheWrite": 5.0,
+      "pricedAt": "2026-11-29"
     },
     {
       "id": "gpt-5.6-terra",
       "costPerMTokIn": 2.0,
       "costPerMTokOut": 12.0,
-      "pricedAt": "2026-08-29"
+      "costPerMTokCacheRead": 0.2,
+      "costPerMTokCacheWrite": 2.5,
+      "pricedAt": "2026-11-29"
     },
     {
       "id": "gpt-5.6-luna",
       "costPerMTokIn": 0.2,
       "costPerMTokOut": 1.2,
-      "pricedAt": "2026-08-29"
+      "costPerMTokCacheRead": 0.02,
+      "costPerMTokCacheWrite": 0.25,
+      "pricedAt": "2026-11-29"
     },
     {
       "id": "gpt-5.2",
       "costPerMTokIn": 1.75,
       "costPerMTokOut": 14.0,
-      "pricedAt": "2026-08-29"
+      "costPerMTokCacheRead": 0.175,
+      "pricedAt": "2026-11-29"
     },
     {
       "id": "gpt-5.2-pro",
@@ -108,25 +125,29 @@
       "id": "gpt-5.1",
       "costPerMTokIn": 1.25,
       "costPerMTokOut": 10.0,
-      "pricedAt": "2026-08-29"
+      "costPerMTokCacheRead": 0.125,
+      "pricedAt": "2026-11-29"
     },
     {
       "id": "gpt-5",
       "costPerMTokIn": 1.25,
       "costPerMTokOut": 10.0,
-      "pricedAt": "2026-08-29"
+      "costPerMTokCacheRead": 0.125,
+      "pricedAt": "2026-11-29"
     },
     {
       "id": "gpt-5-mini",
       "costPerMTokIn": 0.25,
       "costPerMTokOut": 2.0,
-      "pricedAt": "2026-08-29"
+      "costPerMTokCacheRead": 0.025,
+      "pricedAt": "2026-11-29"
     },
     {
       "id": "gpt-5-nano",
       "costPerMTokIn": 0.05,
       "costPerMTokOut": 0.4,
-      "pricedAt": "2026-08-29"
+      "costPerMTokCacheRead": 0.005,
+      "pricedAt": "2026-11-29"
     },
     {
       "id": "gpt-5-pro",
@@ -138,108 +159,48 @@
       "id": "gpt-4.1",
       "costPerMTokIn": 2.0,
       "costPerMTokOut": 8.0,
-      "pricedAt": "2026-08-29"
+      "costPerMTokCacheRead": 0.5,
+      "pricedAt": "2026-11-29"
     },
     {
       "id": "gpt-4.1-mini",
       "costPerMTokIn": 0.4,
       "costPerMTokOut": 1.6,
-      "pricedAt": "2026-08-29"
+      "costPerMTokCacheRead": 0.1,
+      "pricedAt": "2026-11-29"
     },
     {
       "id": "gpt-4.1-nano",
       "costPerMTokIn": 0.1,
       "costPerMTokOut": 0.4,
-      "pricedAt": "2026-08-29"
+      "costPerMTokCacheRead": 0.03,
+      "pricedAt": "2026-11-29"
     },
     {
       "id": "gpt-4o",
       "costPerMTokIn": 2.5,
       "costPerMTokOut": 10.0,
-      "pricedAt": "2026-08-29"
+      "costPerMTokCacheRead": 1.25,
+      "pricedAt": "2026-11-29"
     },
     {
       "id": "gpt-4o-mini",
       "costPerMTokIn": 0.15,
       "costPerMTokOut": 0.6,
-      "pricedAt": "2026-08-29"
-    },
-    {
-      "id": "gpt-4o-2024-05-13",
-      "costPerMTokIn": 5.0,
-      "costPerMTokOut": 15.0,
-      "pricedAt": "2026-08-29"
-    },
-    {
-      "id": "o1",
-      "costPerMTokIn": 15.0,
-      "costPerMTokOut": 60.0,
-      "pricedAt": "2026-08-29"
-    },
-    {
-      "id": "o1-pro",
-      "costPerMTokIn": 150.0,
-      "costPerMTokOut": 600.0,
-      "pricedAt": "2026-08-29"
+      "costPerMTokCacheRead": 0.075,
+      "pricedAt": "2026-11-29"
     },
     {
       "id": "o3",
       "costPerMTokIn": 2.0,
       "costPerMTokOut": 8.0,
-      "pricedAt": "2026-08-29"
+      "costPerMTokCacheRead": 0.5,
+      "pricedAt": "2026-11-29"
     },
     {
       "id": "o3-pro",
       "costPerMTokIn": 20.0,
       "costPerMTokOut": 80.0,
-      "pricedAt": "2026-08-29"
-    },
-    {
-      "id": "o3-mini",
-      "costPerMTokIn": 1.1,
-      "costPerMTokOut": 4.4,
-      "pricedAt": "2026-08-29"
-    },
-    {
-      "id": "o4-mini",
-      "costPerMTokIn": 1.1,
-      "costPerMTokOut": 4.4,
-      "pricedAt": "2026-08-29"
-    },
-    {
-      "id": "gpt-4-turbo-2024-04-09",
-      "costPerMTokIn": 10.0,
-      "costPerMTokOut": 30.0,
-      "pricedAt": "2026-08-29"
-    },
-    {
-      "id": "gpt-4-0613",
-      "costPerMTokIn": 30.0,
-      "costPerMTokOut": 60.0,
-      "pricedAt": "2026-08-29"
-    },
-    {
-      "id": "gpt-3.5-turbo",
-      "costPerMTokIn": 0.5,
-      "costPerMTokOut": 1.5,
-      "pricedAt": "2026-08-29"
-    },
-    {
-      "id": "gpt-3.5-turbo-0125",
-      "costPerMTokIn": 0.5,
-      "costPerMTokOut": 1.5,
-      "pricedAt": "2026-08-29"
-    },
-    {
-      "id": "gpt-3.5-turbo-1106",
-      "costPerMTokIn": 1.0,
-      "costPerMTokOut": 2.0,
-      "pricedAt": "2026-08-29"
-    },
-    {
-      "id": "gpt-3.5-turbo-instruct",
-      "costPerMTokIn": 1.5,
-      "costPerMTokOut": 2.0,
       "pricedAt": "2026-08-29"
     }
   ],

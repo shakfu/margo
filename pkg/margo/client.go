@@ -1,6 +1,9 @@
 package margo
 
-import "context"
+import (
+	"context"
+	"encoding/json"
+)
 
 // Role identifies the speaker of a Message.
 type Role string
@@ -84,6 +87,18 @@ type Message struct {
 	Parts      []Part
 	ToolCalls  []ToolCall
 	ToolCallID string
+	// Native is the provider's own record of an assistant message, replayed to the model
+	// that produced it so its reasoning carries over.
+	Native *Native
+}
+
+// Native is a provider's encoded assistant message: Anthropic thinking blocks with
+// signatures, OpenAI encrypted reasoning, or OpenRouter reasoning_details. Data is opaque
+// outside the provider that wrote it, and a front-end stores it as given.
+type Native struct {
+	Provider string          `json:"provider"`
+	Model    string          `json:"model"`
+	Data     json.RawMessage `json:"data"`
 }
 
 // Thinking configures extended-thinking / reasoning where the provider
@@ -119,10 +134,14 @@ type Request struct {
 // when the provider reports them; FirstTokenMs/TotalMs are populated by the
 // streaming path only (zero for non-stream Complete calls).
 type Usage struct {
-	InputTokens  int
-	OutputTokens int
-	FirstTokenMs int64
-	TotalMs      int64
+	// InputTokens counts every prompt token. The cache counts are the
+	// parts of it read from, or written to, the provider's prompt cache.
+	InputTokens      int
+	OutputTokens     int
+	CacheReadTokens  int
+	CacheWriteTokens int
+	FirstTokenMs     int64
+	TotalMs          int64
 
 	// Cost is the USD amount the provider billed, when it reports one
 	// (OpenRouter does). Nil means unreported; callers estimate from
@@ -136,6 +155,8 @@ type Response struct {
 	Model     string
 	ToolCalls []ToolCall
 	Usage     Usage
+	// Native is nil when the provider kept no payload, or could not encode it.
+	Native *Native
 }
 
 // ChunkKind classifies the payload of a streaming Chunk.
@@ -160,7 +181,9 @@ type Chunk struct {
 	Text     string
 	ToolCall *ToolCall
 	Usage    *Usage
-	Err      error
+	// Native rides on the final Usage chunk; see Response.Native.
+	Native *Native
+	Err    error
 }
 
 // Client is the provider-agnostic interface. Implementations live under

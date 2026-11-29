@@ -9,6 +9,10 @@ export type Role = 'user' | 'assistant';
 export interface Usage {
   inputTokens: number;
   outputTokens: number;
+  // Parts of inputTokens read from, or written to, the prompt cache.
+  // Absent on turns recorded before these were tracked.
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
   firstTokenMs: number;
   totalMs: number;
   // USD the provider billed for the turn, when it reports one
@@ -60,10 +64,19 @@ export interface StoredAttachment {
   size: number;
 }
 
+// Native is a provider's own record of an assistant turn, such as signed thinking blocks.
+// Opaque here: stored as received and sent back so the model keeps its reasoning.
+export interface Native {
+  provider: string;
+  model: string;
+  data: unknown;
+}
+
 export interface Message {
   role: Role;
   content: string;
   thinking?: string;
+  native?: Native;
   usage?: Usage;
   // Provider and model that produced this turn, recorded on assistant
   // messages at send time.

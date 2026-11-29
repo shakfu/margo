@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/cloudwego/eino/components/tool"
+	"github.com/shakfu/gilda/tool"
 
 	"github.com/shakfu/margo/pkg/margo/agent"
 	"github.com/shakfu/margo/pkg/margo/mcp"
@@ -14,7 +14,7 @@ import (
 // toolCtor builds a tool for a given run. The Session argument lets a
 // tool close over per-run state (active workspace, RAG indexer, …) that
 // is only known at run time rather than package-init time.
-type toolCtor func(*Session) tool.BaseTool
+type toolCtor func(*Session) tool.Tool
 
 // builtinTools is the registry of tools the agent path can equip.
 // Entries gated on an availability predicate (e.g. quarto_render) are
@@ -25,15 +25,15 @@ type toolCtor func(*Session) tool.BaseTool
 // ready after Session construction is picked up without re-registering.
 var builtinTools = func() map[string]toolCtor {
 	m := map[string]toolCtor{
-		"current_time": func(*Session) tool.BaseTool { return agent.CurrentTimeTool() },
-		"web_fetch": func(s *Session) tool.BaseTool {
+		"current_time": func(*Session) tool.Tool { return agent.CurrentTimeTool() },
+		"web_fetch": func(s *Session) tool.Tool {
 			return agent.WebFetchTool(agent.WebFetchOptions{AllowPrivateNetwork: s.allowPrivateNetwork})
 		},
-		"search_knowledge": func(s *Session) tool.BaseTool { return agent.SearchKnowledgeTool(s.workspaces.ActiveIndexer()) },
+		"search_knowledge": func(s *Session) tool.Tool { return agent.SearchKnowledgeTool(s.workspaces.ActiveIndexer()) },
 	}
 	if agent.QuartoAvailable() {
 		dir, _ := agent.DefaultOutputDir()
-		m["quarto_render"] = func(s *Session) tool.BaseTool {
+		m["quarto_render"] = func(s *Session) tool.Tool {
 			return agent.QuartoRenderTool(agent.QuartoOptions{OutputDir: dir, Execute: s.quartoExecute})
 		}
 	}
@@ -69,23 +69,17 @@ func (s *Session) Tools(workspaceID string) []string {
 func (s *Session) ToolsMetadata(ctx context.Context, workspaceID string) []ToolMetadata {
 	out := make([]ToolMetadata, 0, len(builtinTools))
 	for name, ctor := range builtinTools {
-		t := ctor(s)
-		desc := ""
-		if info, err := t.Info(ctx); err == nil && info != nil {
-			desc = info.Desc
-		}
-		_, streamable := t.(tool.StreamableTool)
 		out = append(out, ToolMetadata{
 			Name:         name,
-			Description:  desc,
+			Description:  ctor(s).Spec().Description,
 			IsReadOnly:   agent.ReadOnlyTools[name],
-			IsStreamable: streamable,
+			IsStreamable: agent.StreamingTools[name],
 			AllowsAlways: agent.AllowsAlwaysApprove(name),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 
-	// MCP tools appended after builtins; their Info comes off the wire
+	// MCP tools appended after builtins; their description comes off the wire
 	// (description set by the server). Streamable=false because MCP's
 	// tools/call returns a single CallToolResult in 2025-06-18 — no
 	// per-tool streaming. Read-only=false by policy.
@@ -114,8 +108,8 @@ func (s *Session) ToolsMetadata(ctx context.Context, workspaceID string) []ToolM
 // can surface "you asked for an MCP tool that isn't available" once,
 // up-front, rather than letting the model burn turns invoking a
 // tool that will always fail.
-func (s *Session) buildTools(names []string, workspaceID string) ([]tool.BaseTool, error) {
-	tools := make([]tool.BaseTool, 0, len(names))
+func (s *Session) buildTools(names []string, workspaceID string) ([]tool.Tool, error) {
+	tools := make([]tool.Tool, 0, len(names))
 	// Cache the manager's tool list once so we don't iterate per name.
 	mcpByQualified := map[string]mcp.NamespacedTool{}
 	for _, nt := range s.mcp.ToolsFor(workspaceID) {
@@ -127,7 +121,7 @@ func (s *Session) buildTools(names []string, workspaceID string) ([]tool.BaseToo
 			if !ok {
 				return nil, unknownToolError(n)
 			}
-			tools = append(tools, mcp.AsEinoTool(s.mcp, nt))
+			tools = append(tools, mcp.AsTool(s.mcp, nt))
 			continue
 		}
 		ctor, ok := builtinTools[n]

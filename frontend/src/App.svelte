@@ -3,9 +3,11 @@
   import { createDialog, melt } from '@melt-ui/svelte';
   import { Providers, Models, Chat, StreamChat, StreamAgent, CancelStream, Tools, ToolsMetadata, OutputDir, OpenPath, RespondPermission, StartupWorkspaceDir, SetActiveWorkspace, SaveAttachment, LoadAttachment, ExportChatMarkdown } from '../wailsjs/go/main/App.js';
   import { EventsOn, EventsOff, BrowserOpenURL } from '../wailsjs/runtime/runtime.js';
+  import { main } from '../wailsjs/go/models';
   import { mathjax } from './lib/mathjax';
   import { renderMarkdownStreaming, setHighlightTheme } from './lib/markdown';
   import { subscribeStream } from './lib/stream';
+  import { samplingOptions } from './lib/sampling';
   import Composer from './lib/Composer.svelte';
   import { revokePreviews, selectPriorAttachments, type PendingAttachment } from './lib/attachments';
   import Topbar from './lib/Topbar.svelte';
@@ -30,6 +32,7 @@
     updateLastStepResult,
     resolvePermissionStep,
     setLastUsage,
+    setLastNative,
     setChatPersona,
     findPersona,
     addWorkspace,
@@ -39,6 +42,7 @@
     modelToRestore,
     setEffectiveOverride,
     type Usage,
+    type Native,
     type AgentStep,
     type Message,
     type StoredAttachment
@@ -248,9 +252,7 @@
     return {
       model: s.model,
       maxTokens: s.maxTokens,
-      temperature: s.temperature ?? undefined,
-      topP: s.topP ?? undefined,
-      stopSequences: s.stopSequences,
+      ...samplingOptions(s.provider, s),
       thinkEnabled: s.thinkEnabled,
       thinkBudget: s.thinkBudget,
     } as any;
@@ -349,9 +351,10 @@
       content: messageText,
       attachments: stored.length > 0 ? stored : undefined,
     });
-    const history = ($activeChat?.messages ?? []).map(m => ({
+    const history = ($activeChat?.messages ?? []).map(m => main.ChatMessage.createFrom({
       role: m.role,
-      content: m.content
+      content: m.content,
+      native: m.native,
     }));
     scrollToBottom();
 
@@ -389,6 +392,7 @@
           role: 'assistant',
           content: resp.text,
           thinking: resp.thinking || undefined,
+          native: resp.native as Native | undefined,
           usage: resp.usage as Usage,
           // resp.model is what the provider actually served, which can
           // differ from what we asked for (OpenRouter routes).
@@ -427,6 +431,7 @@
         setStepHits,
         updateStepResult: updateLastStepResult,
         setUsage: setLastUsage,
+        setNative: setLastNative,
       },
       onChunk: scrollToBottom,
       onError: (msg) => {

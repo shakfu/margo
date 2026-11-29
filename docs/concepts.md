@@ -44,23 +44,23 @@ The default. Implements the **Reason + Act** loop: the model emits a thought (op
 
 Best for short tasks where the right next step is obvious from the prior step — answering a question that needs one fact lookup, rendering a single document, fetching one URL. ReAct's strength is its simplicity; its weakness is that long chains drift, because each step sees only its own immediate context, not a plan.
 
-Implementation: `pkg/margo/agent/adk_runner.go::ReactRunner`, built on Eino ADK's `ChatModelAgent`.
+Implementation: `pkg/margo/agent/react_runner.go::ReactRunner`, on gilda's agent loop.
 
 ### Plan-then-execute agent — `/agent-plan <task>`
 
-A planner sub-agent emits a structured task list; an executor sub-agent runs each step against the workspace's enabled tools; a replanner sub-agent decides after each pass whether to continue or finalise a response. The three sub-agents share the same provider client; the loop is capped at a configurable max iteration count.
+A planner sub-agent emits a structured task list; an executor sub-agent runs each step against the workspace's enabled tools; a replanner sub-agent decides after each pass whether to continue or finalise a response. The three sub-agents share the same provider client; the loop is capped at 10 steps.
 
 Best for multi-step tasks where the steps are knowable in advance — "summarise this PDF and extract the citations", "refactor every test file in this folder". The plan provides global context the per-step executor can refer back to, so the loop is less prone to drift than ReAct on long jobs. The cost is a wasted planner call on tasks ReAct would have handled in one turn, which is why selecting the runner per-turn matters.
 
-Implementation: `pkg/margo/agent/plan_runner.go::PlanExecuteRunner`, wrapping Eino ADK's `prebuilt/planexecute.New`.
+Implementation: `pkg/margo/agent/plan_runner.go::PlanExecuteRunner`, three roles on gilda's agent loop.
 
 ### Sequential workflow agent — `/agent-workflow <task>`
 
-A fixed three-stage pipeline: **drafter → critic → refiner**. The drafter produces an initial response (and may use tools); the critic reviews it without tools; the refiner produces the final polished version. Each stage is a separate sub-agent with its own system prompt; the kit handles passing each stage's output forward as part of the running conversation.
+A fixed three-stage pipeline: **drafter → critic → refiner**. The drafter produces an initial response (and may use tools); the critic reviews it without tools; the refiner produces the final polished version. Each stage is a separate sub-agent with its own system prompt; each stage's output goes forward as text in the next stage's prompt.
 
 Best for transformation chains where the same structure helps every input — drafting written work, generating proposals, polishing explanations. Cheaper than the plan-execute loop (no planner call) but inflexible: every input walks the whole pipeline whether it needs to or not. The sub-agent chain is currently fixed; a future slice will make it user-configurable.
 
-Implementation: `pkg/margo/agent/workflow_runner.go::WorkflowRunner`, wrapping Eino ADK's `NewSequentialAgent`.
+Implementation: `pkg/margo/agent/workflow_runner.go::WorkflowRunner`, three gilda agents in sequence.
 
 ### Multi-agent (host + specialists)
 

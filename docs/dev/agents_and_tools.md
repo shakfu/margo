@@ -1,6 +1,6 @@
 # Agents and Tools
 
-This document covers margo's agent layer: how a run flows from the UI to Eino's Agent Development Kit (ADK), how to add a tool, and how to add a runner. Orchestration runs on [CloudWeGo Eino](https://github.com/cloudwego/eino) ADK (`github.com/cloudwego/eino/adk`). margo supplies the model adapter, the tool and runner registries, the permission gate, and the event bridge to the UI.
+This document covers margo's agent layer: how a run flows from the UI to gilda's agent loop, how to add a tool, and how to add a runner. The loop is [gilda](https://github.com/shakfu/gilda)'s `agent` package: it sends the conversation, runs the tools the model calls, and repeats until the model answers without a call. margo supplies the runners, the tool and runner registries, the permission gate, and the event bridge to the UI.
 
 "Agent" here means the control loop: the code that picks tools, invokes them, and decides when the run ends. For how agents relate to personas, tools, workspaces and chats, see [`docs/concepts.md`](../concepts.md). For the persona and agent record types, see [`personas_and_agents.md`](personas_and_agents.md).
 
@@ -16,27 +16,26 @@ app.go  App.StreamAgent ---- emits margo:stream:<id>:{chunk,done,error}
 core.Session.StreamAgent     (pkg/margo/core/session.go)
    |  buildTools(names)        builtinTools + MCP tools (core/tools.go)
    |  permissions.gate(...)    PermissionBroker (core/permission.go)
+   |  toMargoRequest(...)      history, attachments, options
    v
-agent.RunByType(runnerType, ...)          (pkg/margo/agent/runner.go)
+agent.RunByType(runnerType, model, req, tools, gate, emit)   (pkg/margo/agent/runner.go)
    |
    v
-Runner.Run: prepareRun -> assemble adk.Agent -> runADKAgent
-   |           |                                  |
-   |           +- Adapter (margo.Client as        +- adk.Runner event loop
-   |           |  ToolCallingChatModel; trims     +- bridgeAgentEvent -> StepEvent
-   |           |  to the budget, meters usage)    +- meter total -> StepDone.Usage
-   |           +- tool middleware:
-   |              errors as results, permission,
-   |              abortOnCtxCancel
+Runner.Run: newRun -> one or more gilda agents -> finish
+   |          |                    |                |
+   |          +- trim to budget    +- Approve: gate +- StepDone with summed usage,
+   |          +- Model.Loop:       +- forward:         or StepError
+   |             llm.Provider +       gilda event ->
+   |             llm.Request          StepEvent
    v
 StepEvent -> core.Event -> Wails payload -> stream.ts -> store/chats.ts
 ```
 
 Four layers:
 
-1. **Provider layer (`pkg/margo`, `pkg/margo/providers`).** `margo.Request.Tools` carries tool definitions. Providers translate them to native function calling and return calls as `Response.ToolCalls` or `Chunk{Kind: ChunkToolCall}`. Tool results go back as `Message{Role: RoleTool, ToolCallID, Content}`.
+1. **Provider layer (`pkg/margo/providers`, gilda's `llm`).** gilda's adapters own the wire formats. `providers.Client` translates margo's types to `llm`'s. Its `Loop` method returns the `llm.Provider` and a `margo.Request` translated to an `llm.Request`, which is what a runner needs.
 
-2. **Agent layer (`pkg/margo/agent`).** `Adapter` presents any `margo.Client` as an Eino `model.ToolCallingChatModel`. A `Runner` assembles an ADK agent around it. `runADKAgent` drives the agent and converts its events to `StepEvent`s.
+2. **Agent layer (`pkg/margo/agent`).** A `Runner` builds gilda agents from the translated request and maps their events to `StepEvent`s.
 
 3. **Session layer (`pkg/margo/core`).** `Session.StreamAgent` resolves tool names, builds the permission gate, registers the run for cancellation, calls `agent.RunByType`, and converts `StepEvent` to `core.Event`. The desktop app, `margo-tui` and `margo-cli` all use it.
 
@@ -44,58 +43,61 @@ Four layers:
 
 ## Runners
 
-A runner is one control-loop strategy. All three implement `agent.Runner` and share `prepareRun` and `runADKAgent` (`adk_common.go`).
+A runner is one control-loop strategy. All three implement `agent.Runner` and share `newRun`, `agent`, `forward` and `finish` (`loop.go`).
 
-| Type | Slash command | File | ADK construct | Tools |
-| ---- | ------------- | ---- | ------------- | ----- |
-| `react` (default) | `/agent <task>` | `adk_runner.go` | one `adk.ChatModelAgent` | all enabled |
-| `plan` | `/agent-plan <task>` | `plan_runner.go` | `planexecute` planner, executor, replanner; at most 10 iterations | executor only |
-| `workflow` | `/agent-workflow <task>` | `workflow_runner.go` | `adk.NewSequentialAgent` over drafter, critic, refiner | drafter only |
+| Type | Slash command | File | Shape | Tools |
+| ---- | ------------- | ---- | ----- | ----- |
+| `react` (default) | `/agent <task>` | `react_runner.go` | one gilda agent | all enabled |
+| `plan` | `/agent-plan <task>` | `plan_runner.go` | planner, executor, replanner; at most 10 steps | executor only |
+| `workflow` | `/agent-workflow <task>` | `workflow_runner.go` | drafter, critic, refiner in sequence | drafter only |
 
 `RunByType` resolves the type through `runnerRegistry`. An empty type means `react`. An unknown type returns an error before any work starts.
 
-`prepareRun` does the setup every runner needs:
+`newRun` does the setup every runner needs:
 
+- trims the history to the model's context window (`RewriteMargoForBudget`)
+- translates the request through `Model.Loop` and checks it with `llm.Request.Check`
+- refuses a conversation that does not end with a user message: that message is the prompt, with the turn's attachments as its parts, and the messages before it are the history
 - stores the emitter in the context, so tools can call `PublishStep`
-- builds the tool middleware, outermost first: `toolErrorsAsResults`, `permissionMiddleware(gate)` (when the gate is non-nil), `abortOnCtxCancel`
-- creates the `Adapter`, attaches the turn's image and document attachments to the final user message, and sets the context budget (`WithBudget`)
 
-`runADKAgent` runs the agent with `EnableStreaming: true` and passes every event to `bridgeAgentEvent`. It finishes with one `StepDone`.
+`run.agent(system, tools)` builds a gilda agent with the request's model, output cap (none when the request sets none), effort and sampling settings, the permission gate as `Approve`, and a 20 round-trip cap. `finish` emits one `StepDone`, or `StepError` for a failure other than a cancel.
 
-`agent.StreamReact`, `agent.React`, `agent.Chat` and `agent.ChatStream` (`agent.go`, `stream.go`) are compatibility wrappers. `StreamReact` calls `ReactRunner`. Nothing outside tests calls them (see notes 11.4 in `notes.md`). New code should call `RunByType`.
+**Plan.** The planner and replanner each run one round-trip with no tools, and are told the executor's tools. The planner replies with numbered steps (`parseSteps`); a reply without any falls back to one step, the request itself. The executor keeps its history across steps, and may do more than its step in one turn; that saves round-trips, since the replanner then drops the steps already done. The executor is told to reuse results already in its history rather than call a tool again with the same input. The replanner sees each step's report and its tool calls and results, since a report like "fetched the page" says nothing of what the page says. A replanner reply that starts with "NEXT STEPS" continues with the numbered steps after it; any other reply is the run's final answer, and the only text of the reply. The plans and the executor's step reports show as thinking, since the final answer restates them; the planner's and replanner's other text is not shown. A run that ends without an answer, at the step cap or with an empty plan, replies with the last step's report.
+
+The plan is text rather than a tool call. Offered a single plan tool, Claude Haiku 4.5 sometimes answered the request itself or called the executor's tools by name, which failed the run. Eino forced the call with `tool_choice`, which Anthropic's newest models (Opus 5.5, Sonnet 5.5, Fable) reject.
+
+**Workflow.** The draft and critique show as thinking, under "Draft:" and "Critique:"; the refiner's version is the reply's only text, since it restates them. The drafter's tool calls still show as cards. Each stage gets the conversation history and the user's prompt; the critic's and refiner's prompts end with the earlier stages' output as text: the drafter's tool calls and results, the draft, and the critique. A stage's reasoning payload is tied to the system prompt it was produced under, so later stages do not replay the drafter's transcript.
 
 ## Adding a tool
 
-A tool is an Eino `tool.BaseTool`. The model sees the JSON Schema derived from its input type. The runtime decodes the model's JSON arguments and encodes the result.
+A tool is a gilda `tool.Tool`: a `Spec` with the name, description and JSON Schema the model sees, a `Label`, and `Run`. Build one from a `tool.Def`.
 
 ### 1. Define the tool
 
-Put it in `pkg/margo/agent/tools_<name>.go`. `toolutils.InferTool` derives the schema from the input struct's tags.
+Put it in `pkg/margo/agent/tools_<name>.go`. `textTool` decodes the model's arguments into a struct and returns the function's string as the result. Write the schema with `object` and `prop`.
 
 ```go
 // pkg/margo/agent/tools_readfile.go
 
-func ReadFileTool() tool.InvokableTool {
+func ReadFileTool() tool.Tool {
     type args struct {
-        Path string `json:"path" jsonschema:"description=Absolute path to read"`
+        Path string `json:"path"`
     }
-    t, err := toolutils.InferTool(
-        "read_file",
-        "Read a UTF-8 text file and return its contents. Use when the user asks about a specific file.",
-        func(ctx context.Context, in args) (string, error) {
-            b, err := os.ReadFile(in.Path)
-            if err != nil {
-                return "", err
-            }
-            return string(b), nil
-        },
-    )
-    if err != nil {
-        panic(err) // bad reflection on args; fix at dev time
-    }
-    return t
+    return textTool(tool.Def{
+        Name:        "read_file",
+        Description: "Read a UTF-8 text file and return its contents. Use when the user asks about a specific file.",
+        Schema:      object(map[string]any{"path": prop("string", "Absolute path to read")}, "path"),
+    }, func(ctx context.Context, in args) (string, error) {
+        b, err := os.ReadFile(in.Path)
+        if err != nil {
+            return "", err
+        }
+        return string(b), nil
+    })
 }
 ```
+
+Tool names must match `^[a-zA-Z0-9_-]{1,64}$`, which is what Anthropic and OpenAI accept; `tool.New` refuses any other name. For a result the model should see as a failure without the call erroring, such as partial output, build the `tool.Def` with your own `Run` and return `tool.Result{Output: ..., Failed: true}`.
 
 ### 2. Register it
 
@@ -103,7 +105,7 @@ Add a constructor to `builtinTools` in `pkg/margo/core/tools.go`. The constructo
 
 ```go
 // pkg/margo/core/tools.go, inside builtinTools
-"read_file": func(*Session) tool.BaseTool { return agent.ReadFileTool() },
+"read_file": func(*Session) tool.Tool { return agent.ReadFileTool() },
 ```
 
 Tools that depend on an external binary register conditionally. `quarto_render` registers only when `agent.QuartoAvailable()` is true at start-up.
@@ -119,63 +121,42 @@ Decide both questions in `pkg/margo/agent/permission.go`:
 
 Do not add a write-capable tool to `ReadOnlyTools` to reduce prompts. The prompt is the trust boundary. "Always" already removes repeat prompts where that is safe.
 
-### 4. Argument schema tags
+margo's gate decides from `ReadOnlyTools` alone. The `ReadOnly`, `Paths` and `Hosts` fields of `tool.Def` describe the tool to gilda's own permission modes, which margo does not use; set them truthfully anyway.
 
-`InferTool` reads struct tags through `eino-contrib/jsonschema`:
+### 4. Execution semantics
 
-| Tag | Effect |
-| --- | ------ |
-| `json:"name"` | Field name in the JSON payload. |
-| `json:"name,omitempty"` | Field is optional. |
-| `jsonschema:"description=..."` | Description shown to the model. |
-| `jsonschema:"required"` | Mark as required. |
-| `jsonschema:"enum=a,enum=b"` | Restrict to a string enum. |
-| `jsonschema:"minimum=0,maximum=100"` | Numeric bounds. |
-
-For `oneOf`, `anyOf`, `$defs` or recursive types, build the schema with `schema.NewParamsOneOfByJSONSchema(...)` and use `toolutils.NewTool`.
-
-### 5. Execution semantics
-
-- **Context.** Honour `ctx`. `abortOnCtxCancel` stops waiting for an invokable tool when the run is cancelled, but the tool's goroutine keeps running until the tool itself checks `ctx`.
-- **Errors.** Return an error when the call fails. `toolErrorsAsResults` sends it to the model as the call's result (`Error: ...`), so the model can retry or answer without the tool, and the UI shows the result in red. A denial gets a fixed message that asks the model not to retry. A streaming tool that fails mid-stream keeps its partial output, followed by the error text (`recoverStream`).
-- **Result format.** Return a `string` for text. A struct is JSON-encoded, and the model sees that JSON.
+- **Context.** Honour `ctx`. On cancel, the run stops waiting for the tool at once, but the tool's goroutine keeps running until the tool itself checks `ctx` (`abortable` in `loop.go`).
+- **Errors.** Return an error when the call fails. gilda sends it to the model as the call's result, so the model can retry or answer without the tool, and the UI shows the result in red (`Error: ...`). A denial returns a fixed message that asks the model not to retry.
+- **Output cap.** One result reaches the model whole up to 512 KB (`toolOutputCap` in `loop.go`). Past that gilda keeps the first fifth and the last four fifths.
 - **Side effects.** Tools run with full process privileges. Validate paths and URLs; the model chooses them.
 
-### 6. Streaming tools and structured side events
+### 5. Output while the tool runs, and structured side events
 
-- **Streaming output.** Implement `tool.StreamableTool`, e.g. with `toolutils.InferStreamTool`. Each chunk arrives as `StepToolStream`, followed by one `StepToolResult` with the concatenated output. The UI appends chunks to the open call (`appendStepStream` in `store/chats.ts`).
-- **Structured events.** A tool can call `agent.PublishStep(ctx, ev)` to send the UI more than its text result. `search_knowledge` publishes `StepRetrieve` with `RetrievalHit`s, which render as cards. The model still receives only the text result.
+- **Output as it arrives.** Publish each chunk with `agent.PublishStep(ctx, StepEvent{Kind: StepToolStream, Name: ..., Text: chunk})` and return the whole text from `Run`. Add the name to `StreamingTools` so the tool picker marks it. `web_fetch` does this. The UI appends chunks to the open call (`appendStepStream` in `store/chats.ts`), and the `StepToolResult` that follows carries the whole output.
+- **Structured events.** A tool can publish any `StepEvent` to send the UI more than its text result. `search_knowledge` publishes `StepRetrieve` with `RetrievalHit`s, which render as cards. The model still receives only the text result.
 
-### 7. MCP tools
+### 6. MCP tools
 
-Tools from MCP servers are not in `builtinTools`. `buildTools` resolves names of the form `mcp:<server>:<tool>` against the MCP servers in scope for the request's workspace (`AgentRequest.WorkspaceID`) and wraps them with `mcp.AsEinoTool`. They are never read-only, so every call prompts until the user chooses "Always".
+Tools from MCP servers are not in `builtinTools`. `buildTools` resolves names of the form `mcp:<server>:<tool>` against the MCP servers in scope for the request's workspace (`AgentRequest.WorkspaceID`) and wraps them with `mcp.AsTool`. The provider sees `mcp__<server>__<tool>` (`mcp.WireName`), since a colon is not allowed in a tool name. The tool's `DisplayName` returns the `mcp:` name, and the run maps calls back to it, so permission prompts, grants and step cards use the `mcp:` name. MCP tools are never read-only, so every call prompts until the user chooses "Always".
 
 ## Adding a runner
 
-A new runner is a new way of arranging ADK agents. Use the existing pieces.
+A new runner is a new arrangement of gilda agents. Use the existing pieces.
 
 ```go
 // pkg/margo/agent/review_runner.go
 
 type ReviewRunner struct{}
 
-func (ReviewRunner) Run(
-    ctx context.Context, c margo.Client, defaults margo.Request,
-    tools []tool.BaseTool, input []*schema.Message, attachments []margo.Part,
-    gate PermissionGate, emit func(StepEvent),
-) error {
-    run := prepareRun(ctx, c, defaults, attachments, gate, emit)
-    a, err := adk.NewChatModelAgent(run.ctx, &adk.ChatModelAgentConfig{
-        Name:        "reviewer",
-        Description: "Reviews code against the workspace conventions.",
-        Instruction: reviewPrompt,
-        Model:       run.adapter,
-        ToolsConfig: run.toolsConfig(tools),
-    })
+func (ReviewRunner) Run(ctx context.Context, m Model, req margo.Request, tools []tool.Tool, gate PermissionGate, emit func(StepEvent)) error {
+    r, err := newRun(ctx, m, req, gate, emit)
     if err != nil {
-        return fmt.Errorf("review: new agent: %w", err)
+        return err
     }
-    return run.runADKAgent(a, input)
+    a := r.agent(joinPrompts(r.req.System, reviewPrompt), tools)
+    a.History = r.history()
+    _, err = a.RunMessage(r.ctx, r.prompt(), r.forward)
+    return r.finish(err)
 }
 ```
 
@@ -186,11 +167,12 @@ Then:
 
 Rules:
 
-- Always go through `prepareRun`. It installs the error, permission and cancellation middleware. A runner that builds its own `ToolsConfig` skips the permission prompt, and its tool errors abort the run.
-- Always finish with `runADKAgent`. It emits `StepDone` with summed usage and handles cancellation.
-- Pass `run.toolsConfig(nil)` for a stage that must not call tools. That yields an empty `ToolsConfig`.
-- Give every agent `run.adapter` (or a model derived from it with `WithTools`). The adapter carries the context budget; a separately built model does not trim.
-- If a run is only the ReAct loop with a different prompt or tool set, do not add a runner. Have the caller pass different `margo.Request` defaults and tools.
+- Always start with `newRun`. It trims the history, translates the request and installs the emitter in the context.
+- Build every agent with `run.agent`. It wires the permission gate, the cancel wrapper and the model's settings; an agent built directly skips the permission prompt.
+- Pass every agent's events through `r.forward` or `r.capture`, and use `r.ctx`. Both meter usage; an agent whose events go elsewhere is not billed.
+- Always finish with `r.finish`. It emits `StepDone` with the summed usage and handles cancellation.
+- Pass `nil` tools for a stage that must not call tools.
+- If a run is only the ReAct loop with a different prompt or tool set, do not add a runner. Have the caller pass a different request and tools.
 
 ## Step-event protocol
 
@@ -200,19 +182,19 @@ Rules:
 | ---- | ------- | ------------ |
 | `text` | Assistant text delta, from any model call in the run. | Appended to the assistant bubble. |
 | `thinking` | Reasoning delta, for providers that report it. | Appended to the collapsible thinking block. |
-| `tool_call` | The model called `Name` with `Arguments`. | New step card: `→ name(args)`. |
-| `tool_stream` | A chunk of a streaming tool's output. | Appended to the open card. |
+| `tool_call` | The model called `Name` with `Arguments`. | New step card: `-> name(args)`. |
+| `tool_stream` | A chunk a tool published while running. | Appended to the open card. |
 | `tool_retrieve` | Structured hits published by a tool. | Hit cards on the open step. |
 | `tool_result` | The tool's text result; `IsError` marks a failed or denied call. | Appended to the matching card; red when `IsError`. |
 | `permission` | The gate is waiting on the user; carries `PermissionID`. | Card with Approve / Always / Deny. |
 | `error` | The run failed; no further events. | Error banner. |
 | `done` | The run finished; carries `Usage`. | Closes the bubble; fills the usage footer. |
 
-`permission` comes from the session's gate, not from `bridgeAgentEvent`. The gate emits it directly on the session's event channel.
+`permission` comes from the session's gate, not from the run. The gate emits it directly on the session's event channel.
 
-### Ordering and mid-loop text streaming
+### Ordering
 
-`bridgeAgentEvent` drains each model call's stream synchronously. Text and tool calls are emitted in arrival order, so a preamble ("Let me check the time.") appears before the tool call it introduces. Tool calls are de-duplicated by ID within one stream. ADK emits every model call as its own event, so text from intermediate turns streams without any special handling.
+gilda streams each model call's text and reasoning as they arrive, then runs the call's tools in order, emitting each call before its result. A preamble ("Let me check the time.") therefore appears before the tool call it introduces.
 
 ### Adding a step kind
 
@@ -224,59 +206,54 @@ Rules:
 
 `stream.ts` treats an unknown kind as text and appends `payload.text`. A newer backend therefore does not break an older frontend.
 
+## Reasoning payloads
+
+gilda keeps each response's provider payload (`llm.Message.Native`: Anthropic's signed thinking blocks, OpenAI's encrypted reasoning, OpenRouter's `reasoning_details`) in the agent's history, so it is replayed on the next round-trip of the same run. Prior chat turns carry their payloads in from the frontend. An agent run does not return a payload for its final answer: the frontend stores only that answer, not the tool calls before it, and replaying a payload without them would count as an edited history.
+
 ## Usage and cost
 
-The adapter counts usage itself (`WithUsageMeter`, set by `prepareRun`). It adds every model call's `margo.Usage`, from `Generate` or the final stream chunk, to one `usageTotal`, and `runADKAgent` puts the total on `StepDone`. Counting at the adapter, rather than from ADK events, includes calls that never surface as events: `planexecute`'s planner and replanner calls were missed that way. Struct copies share the meter, so every agent derived with `WithTools` counts into the same total.
+Every gilda `Response` event passes through `forward` or `capture`, which add its usage to the run's `usageTotal`. `finish` puts the total on `StepDone`. The planner's and replanner's calls are counted the same way.
 
-The run's cost is the sum of each call's provider-billed cost (OpenRouter's `usage.cost`), set only when every call reported one. Otherwise it is nil, and the frontend estimates the turn from tokens and catalog rates. Coverage: `TestAgentUsageSumsModelCalls`, `TestAgentUsageCostUnknownIfAnyCallUnreported`, `TestPlanExecuteRunnerCountsEveryModelCall`.
+The run's cost is the sum of each call's provider-billed cost (OpenRouter's `usage.cost`), set only when every call reported one. Otherwise it is nil, and the frontend estimates the turn from tokens and catalog rates. Coverage: `TestAgentUsageSumsModelCalls`, `TestAgentUsageCostUnknownIfAnyCallUnreported`, `TestPlanExecuteRunsThePlan`.
 
 ## Cancellation
 
 `Session.StreamAgent` registers the run's context under its id; `Session.Cancel(id)` cancels it.
 
-- **Model calls.** The adapter passes `ctx` to `margo.Client.Stream`, which aborts the HTTP request.
-- **Invokable tools.** `abortOnCtxCancel` runs each call in a goroutine and returns `ctx.Err()` when the context ends. At most one goroutine leaks per abandoned call, until the tool checks `ctx`.
-- **Streamable tools.** `abortOnCtxCancel` checks `ctx` only before the call starts. Cancelling mid-stream depends on the tool.
+- **Model calls.** gilda passes `ctx` to the provider, which aborts the HTTP request.
+- **Tools.** `abortable` runs each call in a goroutine and returns `ctx.Err()` when the context ends. At most one goroutine leaks per abandoned call, until the tool checks `ctx`. gilda answers every call the cancel skipped, so the history stays valid.
 - **Permission prompts.** The gate selects on `ctx.Done()`, so a pending prompt unblocks on cancel.
-- **Reporting.** `runADKAgent` returns the context error without emitting `StepError`. Pressing stop is not a failure.
+- **Reporting.** `finish` returns the context error without emitting `StepError`. Pressing stop is not a failure.
 
-Coverage: `TestStreamReactCancelMidTool` runs a tool that sleeps for 5 seconds and ignores `ctx`. It asserts that the run returns `context.Canceled` within 2 seconds.
+Coverage: `TestReactCancelMidTool` runs a tool that sleeps for 5 seconds and ignores `ctx`. It asserts that the run returns `context.Canceled` within 2 seconds.
 
 ## Context-window management
 
-`pkg/margo/agent/budget.go` trims history to fit the model's context window:
+- **Before the run.** `newRun` trims the history with `RewriteMargoForBudget` (`budget.go`), as `toMargoRequest` does for plain chat. Coverage: `TestReactRunnerAppliesBudget`, `TestWorkflowRunnerAppliesBudget`.
+- **During the run.** gilda gets the model's window as `Context`. Past 70% it replaces old tool results with stubs, keeping the latest four whole; within 5% of the window it refuses the request with `ErrContextFull`.
 
-- **Agent runs.** The `Adapter` trims each model call's messages with `RewriteForBudget` before sending (`WithBudget`, set by `prepareRun`). Every runner and every stage is covered, including the `planexecute` agents, which accept no ADK handlers. Tool results that accumulate mid-run are trimmed too. ADK keeps the full history in its state; only what is sent is trimmed. Coverage: `TestReactRunnerAppliesBudget`, `TestWorkflowRunnerAppliesBudget`, and `TestAdapterBudgetSurvivesDerivation` (the budget must survive `WithTools`, which ADK uses to derive each agent's model).
-- **Plain chat.** `RewriteMargoForBudget` runs once in `toMargoRequest` (`core/conv.go`). There is no loop.
-
-The algorithm estimates tokens as `len(content)/4` plus a small per-tool-call overhead. There is no real tokenizer, which keeps the binary CGo-free. It drops the oldest turns until the estimate fits under 75% of the budget. A turn is a user or assistant message plus the tool messages that follow it, so a tool result never loses its tool call. The system prompt and the final turn are always kept.
+The trim estimates tokens as `len(content)/4` plus a small per-tool-call overhead. There is no real tokenizer, which keeps the binary CGo-free. It drops the oldest turns until the estimate fits under 75% of the budget. A turn is a user or assistant message plus the tool messages that follow it, so a tool result never loses its tool call. The system prompt and the final turn are always kept.
 
 `BudgetForModel` reads the context window through `margo.LookupModel`: the live provider catalog first, then the embedded `models.json`. Unknown models get 128,000 tokens.
 
+Attached images reach a model the catalog marks as image-free as a note instead. A model the catalog does not list gets them, as in plain chat.
+
 ## Tool permission prompts
 
-1. `prepareRun` places `permissionMiddleware(gate)` between `toolErrorsAsResults` and `abortOnCtxCancel`. The middleware skips tools in `ReadOnlyTools`. For any other tool it calls the gate; `(false, nil)` returns `ErrPermissionDenied`, which `toolErrorsAsResults` turns into a result for the model.
+1. `run.approve` is each gilda agent's `Approve`. It skips tools in `ReadOnlyTools`. For any other tool it calls the gate with the tool's display name; `(false, nil)` returns a denial, which gilda sends to the model as the call's result.
 2. `Session.StreamAgent` builds the gate from its `PermissionBroker` (`core/permission.go`). The gate mints an id, emits a `permission` event and blocks on the decision channel or `ctx.Done()`.
 3. The frontend shows Approve / Always / Deny and calls `App.RespondPermission`, which calls `PermissionBroker.Respond`.
 4. **Always** approves the tool for the rest of the run. The frontend also adds it to `Settings.autoApproveTools` and sends that list with every later run. Both steps drop tools for which `AllowsAlwaysApprove` is false, including grants stored before a tool joined `NoAlwaysApproveTools`.
 
-Coverage: `permission_test.go` (approve and deny paths, read-only bypass, cancellation while pending, failures returned to the model) and `TestStreamAgentDropsIneligibleAutoApprovals` in `core/session_test.go`.
+Coverage: `permission_test.go` (approve and deny paths, read-only bypass, display names, cancellation while pending, failures returned to the model) and `TestStreamAgentDropsIneligibleAutoApprovals` in `core/session_test.go`.
 
 ## Provider parity
 
-All three providers implement tool calling. The wire shapes differ:
-
-| Provider | Tool definition | Tool calls in the response | Tool result sent back |
-| -------- | --------------- | -------------------------- | --------------------- |
-| OpenAI | `ChatCompletionFunctionTool{shared.FunctionDefinitionParam}` | `Choice.Message.ToolCalls[]` | `sdk.ToolMessage(content, callID)` |
-| OpenRouter | `CreateChatFunctionToolChatFunctionToolFunction(...)` (OpenRouter Go SDK) | `ChatChoice.Message.ToolCalls[]` | `CreateChatMessagesTool(ChatToolMessage{ToolCallID: ...})` |
-| Anthropic | `ToolUnionParam{OfTool: &ToolParam{InputSchema: ...}}` | `ToolUseBlock` in `msg.Content` | `tool_result` blocks in a `user` message; consecutive `RoleTool` messages must be batched into one Anthropic message |
-
-The conversions live in each provider package (`toSDKTools` / `toAnthropicTool`, `toSDKMessage` / `toAnthropicMessages`). The `Adapter` sees only `margo.Request`, `margo.Response` and `margo.Chunk`, so it needs no provider-specific code.
+gilda's adapters implement tool calling for every provider: `llm/anthropic` (Messages API), `llm/openai` (Responses API) and `llm/openrouter`. Each translates `llm.ToolSpec`, `llm.ToolCall` and `llm.ToolResult` to its wire format; Anthropic, for example, batches every result for one assistant turn into one user message. Runners see only `llm` types, so they need no provider-specific code.
 
 ## Tool choice
 
-`margo.Request.ToolChoice` maps to each provider's native field:
+`margo.Request.ToolChoice` maps to each provider's native field in plain chat:
 
 | Value | Meaning |
 | ----- | ------- |
@@ -286,11 +263,11 @@ The conversions live in each provider package (`toSDKTools` / `toAnthropicTool`,
 | `"required"` | The model must call a tool. Anthropic's equivalent is `any`. |
 | any other | The model must call the named tool. |
 
-Nothing above the provider layer sets it. To expose it, add a field to `core.Options` and `ChatOptions` in `app.go`, copy it into the request in `toMargoRequest`, and add a control in the settings panel.
+Nothing above the provider layer sets it, and agent runs do not send it: gilda's `agent.Config` has no field for it. To expose it in plain chat, add a field to `core.Options` and `ChatOptions` in `app.go`, copy it into the request in `toMargoRequest`, and add a control in the settings panel.
 
 ## Anti-patterns
 
-- **Don't put provider quirks in the adapter.** They belong in the provider package. The adapter must stay generic.
+- **Don't put provider quirks in the runners.** They belong in gilda's adapters or in `providers`. The runners must stay generic.
 - **Don't accept tool implementations from the frontend.** The binding takes tool names; `buildTools` resolves them in Go. The trust boundary stays in Go.
 - **Don't bypass the session.** A `cmd/` binary may call `agent.RunByType` directly. Anything in the desktop app goes through `Session.StreamAgent`, so tool resolution, permissions and cancellation behave the same everywhere.
 - **Don't describe tool use in the system prompt.** The `Tools` slice controls what the model can call. To steer when it calls a tool, improve the tool's description.

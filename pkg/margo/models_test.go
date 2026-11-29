@@ -71,10 +71,10 @@ func TestHasCostDistinguishesUnknownFromFree(t *testing.T) {
 }
 
 func TestCostCalculation(t *testing.T) {
-	// claude-opus-4-7: $15 in, $75 out per million.
-	// 1000 input + 500 output → 1000/1e6*15 + 500/1e6*75 = 0.015 + 0.0375 = 0.0525
+	// claude-opus-4-7: $5 in, $25 out per million.
+	// 1000 input + 500 output → 1000/1e6*5 + 500/1e6*25 = 0.005 + 0.0125 = 0.0175
 	got := DefaultCatalog.Cost("claude-opus-4-7", 1000, 500)
-	want := 0.0525
+	want := 0.0175
 	if !approxEqual(got, want, 1e-9) {
 		t.Errorf("Cost(opus, 1000, 500) = %v, want %v", got, want)
 	}

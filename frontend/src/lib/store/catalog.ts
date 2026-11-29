@@ -21,7 +21,13 @@ export interface CatalogModel {
   // models) means $0 — UI renders "$0.00" deliberately.
   costPerMTokIn?: number;
   costPerMTokOut?: number;
+  // Prompt-cache rates; absent prices cached tokens at costPerMTokIn.
+  costPerMTokCacheRead?: number;
+  costPerMTokCacheWrite?: number;
   pricedAt?: string;
+  // Where rates came from when neither models.json nor the provider's own
+  // list set them, such as "openrouter". Absent means they did.
+  priceSource?: string;
 }
 
 export type Catalog = Record<string, CatalogModel[]>;
@@ -75,18 +81,35 @@ export function hasCost(model: string, catalog: Catalog): boolean {
   return !!m && m.costPerMTokIn !== undefined && m.costPerMTokOut !== undefined;
 }
 
-// costFor returns the running USD cost for a chat's accumulated token
-// usage against the named model. Returns 0 when rates are unknown;
-// callers should gate on hasCost() to distinguish that from a real
-// "$0" (free-tier model).
+// priceSourceFor returns the model's priceSource, if any.
+export function priceSourceFor(model: string, catalog: Catalog): string | undefined {
+  return modelFor(model, catalog)?.priceSource;
+}
+
+// costFor returns the USD cost of a usage against the named model.
+// Returns 0 when rates are unknown; callers should gate on hasCost() to
+// distinguish that from a real "$0" (free-tier model).
 //
-// Does not account for Anthropic prompt-cache discounts — see the
-// Go-side Catalog.Cost doc comment for the same trade-off; the meter
-// overestimates rather than underestimates.
-export function costFor(model: string, tokensIn: number, tokensOut: number, catalog: Catalog): number {
+// tokensIn counts every prompt token; cacheRead and cacheWrite are the
+// parts of it priced at the model's cache rates.
+export function costFor(
+  model: string,
+  tokensIn: number,
+  tokensOut: number,
+  catalog: Catalog,
+  cacheRead = 0,
+  cacheWrite = 0,
+): number {
   const m = modelFor(model, catalog);
   if (!m || m.costPerMTokIn === undefined || m.costPerMTokOut === undefined) return 0;
-  return (tokensIn / 1_000_000) * m.costPerMTokIn + (tokensOut / 1_000_000) * m.costPerMTokOut;
+  const inRate = m.costPerMTokIn;
+  const uncached = Math.max(tokensIn - cacheRead - cacheWrite, 0);
+  const usd =
+    uncached * inRate +
+    cacheRead * (m.costPerMTokCacheRead ?? inRate) +
+    cacheWrite * (m.costPerMTokCacheWrite ?? inRate) +
+    tokensOut * m.costPerMTokOut;
+  return usd / 1_000_000;
 }
 
 // formatCost renders a USD cost with sensible precision. Sub-cent

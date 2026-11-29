@@ -217,13 +217,13 @@ Reopen this section once 8.1 and 8.2 have shipped and seen real use. Two flavors
 
 - **Pipeline** (sequential): `Agent A → output → Agent B → output → user`. Useful when the work decomposes into ordered stages (research → outline → draft).
 
-- **Host / specialists** (hierarchical): `Host → routes to → A or B based on the request`. Maps directly to Eino's `flow/agent/multiagent/host` (existing TODO #6.7).
+- **Host / specialists** (hierarchical): `Host → routes to → A or B based on the request`. Builds on gilda's `agent.Task`, a tool that runs a subagent and returns its final answer (existing TODO #6.7).
 
 Both flavors fit the same data model with `composedOf: string[]` populated. The runner switches based on a discriminator field
 (`composition: "pipeline" | "host"`) that 8.3 introduces. Until
 then, `composedOf` is reserved.
 
-This is also where TODO #6.5 (custom graphs / plan-then-execute) lands naturally: a planner agent is just an agent whose runner is a `compose.Graph` instead of a ReAct loop. The user-facing model stays "pick a role"; what's behind the role becomes pluggable.
+This is also where TODO #6.5 (custom graphs / plan-then-execute) lands naturally: a planner agent is just an agent with its own runner, as `/agent-plan` is. The user-facing model stays "pick a role"; what's behind the role becomes pluggable.
 
 ## Tradeoffs and open questions
 

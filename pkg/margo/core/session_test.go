@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shakfu/gilda/llm"
+
 	"github.com/shakfu/margo/pkg/margo"
 )
 
@@ -24,18 +26,30 @@ type scriptedClient struct {
 	// blockUntil, when non-nil, holds Stream's producer goroutine open
 	// after the first chunk so cancellation has something to interrupt.
 	blockUntil chan struct{}
+
+	// requests records what Stream and Complete were asked; tests stream concurrently.
+	mu       sync.Mutex
+	requests []margo.Request
+}
+
+func (c *scriptedClient) record(req margo.Request) {
+	c.mu.Lock()
+	c.requests = append(c.requests, req)
+	c.mu.Unlock()
 }
 
 func (c *scriptedClient) Name() string { return c.name }
 
-func (c *scriptedClient) Complete(_ context.Context, _ margo.Request) (margo.Response, error) {
+func (c *scriptedClient) Complete(_ context.Context, req margo.Request) (margo.Response, error) {
+	c.record(req)
 	if c.err != nil {
 		return margo.Response{}, c.err
 	}
 	return c.resp, nil
 }
 
-func (c *scriptedClient) Stream(ctx context.Context, _ margo.Request) (<-chan margo.Chunk, error) {
+func (c *scriptedClient) Stream(ctx context.Context, req margo.Request) (<-chan margo.Chunk, error) {
+	c.record(req)
 	if c.err != nil {
 		return nil, c.err
 	}
@@ -57,6 +71,47 @@ func (c *scriptedClient) Stream(ctx context.Context, _ margo.Request) (<-chan ma
 		}
 	}()
 	return out, nil
+}
+
+// Loop makes the fake an agent.Model: the agent loop replays the same chunks through gilda.
+func (c *scriptedClient) Loop(req margo.Request) (llm.Provider, llm.Request) {
+	c.record(req)
+	out := llm.Request{Model: req.Model, System: req.System}
+	for _, m := range req.Messages {
+		role := llm.User
+		if m.Role == margo.RoleAssistant {
+			role = llm.Assistant
+		}
+		out.Messages = append(out.Messages, llm.Message{Role: role, Text: m.Content})
+	}
+	return chunkProvider{c}, out
+}
+
+type chunkProvider struct{ c *scriptedClient }
+
+func (p chunkProvider) Name() string                                { return p.c.name }
+func (p chunkProvider) Models(context.Context) ([]llm.Model, error) { return nil, nil }
+
+func (p chunkProvider) Stream(ctx context.Context, _ llm.Request, emit func(llm.Event)) (llm.Response, error) {
+	if p.c.err != nil {
+		return llm.Response{}, p.c.err
+	}
+	var resp llm.Response
+	var text strings.Builder
+	for _, ch := range p.c.chunks {
+		switch {
+		case ch.Usage != nil:
+			resp.Usage = llm.Usage{Input: int64(ch.Usage.InputTokens), Output: int64(ch.Usage.OutputTokens), Cost: ch.Usage.Cost}
+		case ch.Kind == margo.ChunkThinking:
+			emit(llm.Event{Kind: llm.ReasoningDelta, Text: ch.Text})
+		case ch.Kind == margo.ChunkText:
+			emit(llm.Event{Kind: llm.TextDelta, Text: ch.Text})
+			text.WriteString(ch.Text)
+		}
+	}
+	resp.Message = llm.Message{Role: llm.Assistant, Text: text.String()}
+	resp.Stop = llm.StopEnd
+	return resp, ctx.Err()
 }
 
 // newTestSession builds a Session with fake clients installed directly.
@@ -133,7 +188,7 @@ func TestStreamEmitsTextThenDoneWithUsage(t *testing.T) {
 			{Kind: margo.ChunkText, Text: "he"},
 			{Kind: margo.ChunkThinking, Text: "reasoning"},
 			{Kind: margo.ChunkText, Text: "llo"},
-			{Usage: &margo.Usage{InputTokens: 7, OutputTokens: 9, TotalMs: 12, Cost: &cost}},
+			{Usage: &margo.Usage{InputTokens: 7, OutputTokens: 9, CacheReadTokens: 5, CacheWriteTokens: 1, TotalMs: 12, Cost: &cost}},
 		}},
 	})
 
@@ -170,6 +225,9 @@ func TestStreamEmitsTextThenDoneWithUsage(t *testing.T) {
 	}
 	if done == nil || done.Usage == nil {
 		t.Fatal("Done event carried no usage")
+	}
+	if done.Usage.CacheReadTokens != 5 || done.Usage.CacheWriteTokens != 1 {
+		t.Errorf("cache tokens = %d read / %d write, want 5 / 1", done.Usage.CacheReadTokens, done.Usage.CacheWriteTokens)
 	}
 	if done.Usage.InputTokens != 7 || done.Usage.OutputTokens != 9 || done.Usage.TotalMs != 12 {
 		t.Errorf("usage = %+v", done.Usage)
@@ -396,7 +454,7 @@ func TestStreamAgentDropsIneligibleAutoApprovals(t *testing.T) {
 		"openai": {name: "openai"},
 	})
 	req := AgentRequest{
-		ChatRequest: ChatRequest{Provider: "openai"},
+		ChatRequest: ChatRequest{Provider: "openai", Messages: []Message{{Role: "user", Content: "go"}}},
 		ToolNames:   []string{"current_time"},
 		AutoApprove: []string{"web_fetch", "quarto_render"},
 	}
@@ -421,7 +479,7 @@ func TestStreamAgentCarriesUsageCost(t *testing.T) {
 			{Usage: &margo.Usage{InputTokens: 3, OutputTokens: 2, Cost: &cost}},
 		}},
 	})
-	ch, err := s.StreamAgent(context.Background(), "agent-cost", AgentRequest{ChatRequest: ChatRequest{Provider: "openai"}})
+	ch, err := s.StreamAgent(context.Background(), "agent-cost", AgentRequest{ChatRequest: ChatRequest{Provider: "openai", Messages: []Message{{Role: "user", Content: "go"}}}})
 	if err != nil {
 		t.Fatalf("StreamAgent: %v", err)
 	}
@@ -448,7 +506,7 @@ func TestStreamAgentForwardsThinking(t *testing.T) {
 			{Kind: margo.ChunkText, Text: "hi"},
 		}},
 	})
-	ch, err := s.StreamAgent(context.Background(), "agent-think", AgentRequest{ChatRequest: ChatRequest{Provider: "openai"}})
+	ch, err := s.StreamAgent(context.Background(), "agent-think", AgentRequest{ChatRequest: ChatRequest{Provider: "openai", Messages: []Message{{Role: "user", Content: "go"}}}})
 	if err != nil {
 		t.Fatalf("StreamAgent: %v", err)
 	}
@@ -561,4 +619,40 @@ func TestStreamSurvivesImmediateCancel(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+// A turn's provider payload reaches the Done event and the Response, and comes back in on the
+// assistant message of the next request.
+func TestNativePayloadRoundTrips(t *testing.T) {
+	native := &margo.Native{Provider: "anthropic", Model: "m", Data: []byte(`{"role":"assistant"}`)}
+	c := &scriptedClient{name: "anthropic",
+		chunks: []margo.Chunk{{Kind: margo.ChunkText, Text: "hi"}, {Usage: &margo.Usage{}, Native: native}},
+		resp:   margo.Response{Text: "hi", Native: native},
+	}
+	s := newTestSession(t, map[string]*scriptedClient{"anthropic": c})
+	ch, err := s.Stream(context.Background(), "n1", ChatRequest{Provider: "anthropic", Messages: []Message{{Role: "user", Content: "q"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var done Event
+	for ev := range ch {
+		if ev.Kind == EventDone {
+			done = ev
+		}
+	}
+	if done.Native != native {
+		t.Fatalf("done native %+v", done.Native)
+	}
+	resp, err := s.Chat(context.Background(), ChatRequest{Provider: "anthropic", Messages: []Message{
+		{Role: "user", Content: "q"}, {Role: "assistant", Content: "hi", Native: native}, {Role: "user", Content: "again"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Native != native {
+		t.Fatalf("response native %+v", resp.Native)
+	}
+	if got := c.requests[1].Messages[1].Native; got != native {
+		t.Fatalf("request native %+v", got)
+	}
 }

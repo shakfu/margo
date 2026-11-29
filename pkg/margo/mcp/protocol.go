@@ -133,9 +133,8 @@ type PromptsCapability struct {
 }
 
 // Tool is one tool definition returned by tools/list. InputSchema is
-// kept as json.RawMessage so we can forward it verbatim to whatever
-// schema validator the agent runner uses (eino's tool framework expects
-// JSON Schema strings; this preserves field order and arbitrary keys).
+// kept as json.RawMessage so the adapter can pass the server's schema to
+// the provider unchanged, with arbitrary keys intact.
 type Tool struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
@@ -152,8 +151,8 @@ type ListToolsResult struct {
 }
 
 // CallToolParams is the input to tools/call. Arguments is RawMessage so
-// callers (the eino adapter) can forward the model's tool-call payload
-// without re-parsing.
+// callers (the agent's MCP adapter) can forward the model's tool-call
+// payload without re-parsing.
 type CallToolParams struct {
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments,omitempty"`

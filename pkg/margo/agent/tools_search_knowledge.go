@@ -6,8 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/cloudwego/eino/components/tool"
-	toolutils "github.com/cloudwego/eino/components/tool/utils"
+	"github.com/shakfu/gilda/tool"
 
 	"github.com/shakfu/margo/pkg/margo/rag"
 )
@@ -59,7 +58,7 @@ type searchKnowledgeArgs struct {
 	K     int    `json:"k,omitempty" jsonschema:"description=Maximum number of chunks to return; defaults to 5"`
 }
 
-// SearchKnowledgeTool returns an InvokableTool that queries `provider` for
+// SearchKnowledgeTool returns a tool that queries `provider` for
 // chunks similar to the model's query and formats them as a text block. The
 // provider is captured at construction time so this tool is always wired to
 // a specific workspace's index (callers rebuild it when the active workspace
@@ -69,10 +68,15 @@ type searchKnowledgeArgs struct {
 // configured" message rather than the tool registration failing. This is
 // the path users without an OpenAI key hit if they enable the tool without
 // indexing anything.
-func SearchKnowledgeTool(provider SearchProvider) tool.InvokableTool {
-	t, err := toolutils.InferTool(
-		"search_knowledge",
-		"Search the workspace's indexed knowledge for chunks similar to a query. Use when the user asks about documents, code, or notes in their workspace. Returns up to k chunks with a source path and similarity score.",
+func SearchKnowledgeTool(provider SearchProvider) tool.Tool {
+	return textTool(tool.Def{
+		Name:        "search_knowledge",
+		Description: "Search the workspace's indexed knowledge for chunks similar to a query. Use when the user asks about documents, code, or notes in their workspace. Returns up to k chunks with a source path and similarity score.",
+		Schema: object(map[string]any{
+			"query": prop("string", "Natural-language question or keyword to search the indexed knowledge for"),
+			"k":     prop("integer", "Maximum number of chunks to return; defaults to 5"),
+		}, "query"),
+	},
 		func(ctx context.Context, in searchKnowledgeArgs) (string, error) {
 			if provider == nil {
 				return "search_knowledge: no knowledge index is configured for the active workspace. Index a file or folder from Settings → Knowledge sources first.", nil
@@ -121,10 +125,5 @@ func SearchKnowledgeTool(provider SearchProvider) tool.InvokableTool {
 			// the model continues reasoning over.
 			PublishStep(ctx, StepEvent{Kind: StepRetrieve, Name: "search_knowledge", Hits: hits})
 			return b.String(), nil
-		},
-	)
-	if err != nil {
-		panic(err)
-	}
-	return t
+		})
 }

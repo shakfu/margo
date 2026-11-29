@@ -114,8 +114,9 @@ func (a *App) RefreshModels(provider string) ([]string, error) {
 
 // ChatMessage mirrors core.Message for JSON binding to the frontend.
 type ChatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string        `json:"role"`
+	Content string        `json:"content"`
+	Native  *margo.Native `json:"native,omitempty"`
 }
 
 // AttachmentInput carries an inline image/document attachment from the
@@ -149,25 +150,29 @@ type StreamChunkEvent struct {
 
 // StreamUsage mirrors core.Usage for JSON binding.
 type StreamUsage struct {
-	InputTokens  int   `json:"inputTokens"`
-	OutputTokens int   `json:"outputTokens"`
-	FirstTokenMs int64 `json:"firstTokenMs"`
-	TotalMs      int64 `json:"totalMs"`
+	InputTokens      int   `json:"inputTokens"`
+	OutputTokens     int   `json:"outputTokens"`
+	CacheReadTokens  int   `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens int   `json:"cacheWriteTokens,omitempty"`
+	FirstTokenMs     int64 `json:"firstTokenMs"`
+	TotalMs          int64 `json:"totalMs"`
 	// Cost is the provider-billed USD amount; omitted when not reported.
 	Cost *float64 `json:"cost,omitempty"`
 }
 
 // StreamDoneEvent is the payload for `margo:stream:<id>:done`.
 type StreamDoneEvent struct {
-	Usage *StreamUsage `json:"usage"`
+	Usage  *StreamUsage  `json:"usage"`
+	Native *margo.Native `json:"native,omitempty"`
 }
 
 // ChatResponse is the non-streaming completion result.
 type ChatResponse struct {
-	Text     string      `json:"text"`
-	Thinking string      `json:"thinking"`
-	Model    string      `json:"model"`
-	Usage    StreamUsage `json:"usage"`
+	Text     string        `json:"text"`
+	Thinking string        `json:"thinking"`
+	Model    string        `json:"model"`
+	Usage    StreamUsage   `json:"usage"`
+	Native   *margo.Native `json:"native,omitempty"`
 }
 
 // ToolMetadata is the JSON-tagged Wails view of core.ToolMetadata.
@@ -219,7 +224,7 @@ func inputsToCoreAttachments(in []AttachmentInput) []core.Attachment {
 func toCoreMessages(in []ChatMessage) []core.Message {
 	out := make([]core.Message, len(in))
 	for i, m := range in {
-		out[i] = core.Message{Role: m.Role, Content: m.Content}
+		out[i] = core.Message{Role: m.Role, Content: m.Content, Native: m.Native}
 	}
 	return out
 }
@@ -241,11 +246,13 @@ func toStreamUsage(u *core.Usage) *StreamUsage {
 		return nil
 	}
 	return &StreamUsage{
-		InputTokens:  u.InputTokens,
-		OutputTokens: u.OutputTokens,
-		FirstTokenMs: u.FirstTokenMs,
-		TotalMs:      u.TotalMs,
-		Cost:         u.Cost,
+		InputTokens:      u.InputTokens,
+		OutputTokens:     u.OutputTokens,
+		CacheReadTokens:  u.CacheReadTokens,
+		CacheWriteTokens: u.CacheWriteTokens,
+		FirstTokenMs:     u.FirstTokenMs,
+		TotalMs:          u.TotalMs,
+		Cost:             u.Cost,
 	}
 }
 
@@ -265,11 +272,8 @@ func (a *App) Chat(provider, system string, messages []ChatMessage, opts ChatOpt
 		Text:     resp.Text,
 		Thinking: resp.Thinking,
 		Model:    resp.Model,
-		Usage: StreamUsage{
-			InputTokens:  resp.Usage.InputTokens,
-			OutputTokens: resp.Usage.OutputTokens,
-			Cost:         resp.Usage.Cost,
-		},
+		Usage:    *toStreamUsage(&resp.Usage),
+		Native:   resp.Native,
 	}, nil
 }
 
@@ -300,7 +304,7 @@ func (a *App) StreamChat(id, provider, system string, messages []ChatMessage, op
 			case core.EventThinking:
 				runtime.EventsEmit(a.ctx, base+":chunk", StreamChunkEvent{Kind: "thinking", Text: ev.Text})
 			case core.EventDone:
-				runtime.EventsEmit(a.ctx, base+":done", StreamDoneEvent{Usage: toStreamUsage(ev.Usage)})
+				runtime.EventsEmit(a.ctx, base+":done", StreamDoneEvent{Usage: toStreamUsage(ev.Usage), Native: ev.Native})
 			case core.EventError:
 				runtime.EventsEmit(a.ctx, base+":error", ev.Text)
 			}
@@ -542,7 +546,7 @@ func (a *App) StreamAgent(id, provider, system string, messages []ChatMessage, o
 			case core.EventPermission:
 				runtime.EventsEmit(a.ctx, base+":chunk", AgentStepEvent{Kind: "permission", Name: ev.Name, Arguments: ev.Arguments, PermissionID: ev.PermissionID})
 			case core.EventDone:
-				runtime.EventsEmit(a.ctx, base+":done", StreamDoneEvent{Usage: toStreamUsage(ev.Usage)})
+				runtime.EventsEmit(a.ctx, base+":done", StreamDoneEvent{Usage: toStreamUsage(ev.Usage), Native: ev.Native})
 			case core.EventError:
 				runtime.EventsEmit(a.ctx, base+":error", ev.Text)
 			}

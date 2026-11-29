@@ -60,6 +60,16 @@ describe('costFor', () => {
   test('zero tokens yields zero cost even for priced models', () => {
     expect(costFor('priced', 0, 0, fixture)).toBe(0);
   });
+  test('cached input is priced at the cache rates', () => {
+    const cat: Catalog = {
+      anthropic: [{ id: 'c', contextTokens: 1, costPerMTokIn: 4, costPerMTokOut: 20, costPerMTokCacheRead: 0.4, costPerMTokCacheWrite: 5 }],
+    };
+    // 1M in: 600k uncached at $4, 300k read at $0.4, 100k written at $5 = 2.4 + 0.12 + 0.5
+    expect(costFor('c', 1_000_000, 0, cat, 300_000, 100_000)).toBeCloseTo(3.02, 9);
+  });
+  test('cached input falls back to the input rate when no cache rate is listed', () => {
+    expect(costFor('priced', 1000, 0, fixture, 600, 400)).toBeCloseTo(costFor('priced', 1000, 0, fixture), 12);
+  });
 });
 
 describe('formatCost', () => {
@@ -101,6 +111,29 @@ function turn(model: string | undefined, provider: string, tin: number, tout: nu
     usage: { inputTokens: tin, outputTokens: tout, firstTokenMs: 0, totalMs: 0, cost },
   } as Message;
 }
+
+test('costBreakdown prices a turn\'s cache reads at the cache rate', () => {
+  const cat: Catalog = {
+    anthropic: [{ id: 'c', contextTokens: 1, costPerMTokIn: 10, costPerMTokOut: 0, costPerMTokCacheRead: 1 }],
+  };
+  const m = turn('c', 'anthropic', 1_000_000, 0);
+  m.usage!.cacheReadTokens = 900_000;
+  // 100k uncached at $10 + 900k read at $1 = 1 + 0.9
+  expect(costBreakdown([m], cat).total).toBeCloseTo(1.9, 9);
+});
+
+test('costBreakdown carries the catalog price source', () => {
+  const cat: Catalog = {
+    anthropic: [
+      { id: 'a', contextTokens: 1, costPerMTokIn: 1, costPerMTokOut: 1, priceSource: 'openrouter' },
+      { id: 'b', contextTokens: 1, costPerMTokIn: 1, costPerMTokOut: 1 },
+    ],
+  };
+  const byModel = Object.fromEntries(
+    costBreakdown([turn('a', 'anthropic', 10, 0), turn('b', 'anthropic', 20, 0)], cat).entries.map((e) => [e.model, e.priceSource]),
+  );
+  expect(byModel).toEqual({ a: 'openrouter', b: undefined });
+});
 
 describe('costBreakdown with provider-billed cost', () => {
   test('a billed cost replaces the token-rate estimate', () => {

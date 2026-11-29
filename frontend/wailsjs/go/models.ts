@@ -223,6 +223,7 @@ export namespace main {
 	export class ChatMessage {
 	    role: string;
 	    content: string;
+	    native?: margo.Native;
 	
 	    static createFrom(source: any = {}) {
 	        return new ChatMessage(source);
@@ -232,7 +233,26 @@ export namespace main {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.role = source["role"];
 	        this.content = source["content"];
+	        this.native = this.convertValues(source["native"], margo.Native);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class ChatOptions {
 	    model: string;
@@ -261,6 +281,8 @@ export namespace main {
 	export class StreamUsage {
 	    inputTokens: number;
 	    outputTokens: number;
+	    cacheReadTokens?: number;
+	    cacheWriteTokens?: number;
 	    firstTokenMs: number;
 	    totalMs: number;
 	    cost?: number;
@@ -273,6 +295,8 @@ export namespace main {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.inputTokens = source["inputTokens"];
 	        this.outputTokens = source["outputTokens"];
+	        this.cacheReadTokens = source["cacheReadTokens"];
+	        this.cacheWriteTokens = source["cacheWriteTokens"];
 	        this.firstTokenMs = source["firstTokenMs"];
 	        this.totalMs = source["totalMs"];
 	        this.cost = source["cost"];
@@ -283,6 +307,7 @@ export namespace main {
 	    thinking: string;
 	    model: string;
 	    usage: StreamUsage;
+	    native?: margo.Native;
 	
 	    static createFrom(source: any = {}) {
 	        return new ChatResponse(source);
@@ -294,6 +319,7 @@ export namespace main {
 	        this.thinking = source["thinking"];
 	        this.model = source["model"];
 	        this.usage = this.convertValues(source["usage"], StreamUsage);
+	        this.native = this.convertValues(source["native"], margo.Native);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -338,6 +364,27 @@ export namespace main {
 	        this.tools = source["tools"];
 	        this.stderrTail = source["stderrTail"];
 	        this.workspaces = source["workspaces"];
+	    }
+	}
+
+}
+
+export namespace margo {
+	
+	export class Native {
+	    provider: string;
+	    model: string;
+	    data: number[];
+	
+	    static createFrom(source: any = {}) {
+	        return new Native(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.provider = source["provider"];
+	        this.model = source["model"];
+	        this.data = source["data"];
 	    }
 	}
 

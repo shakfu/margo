@@ -1,104 +1,67 @@
+// Package agent runs margo's tool-using agents on gilda's agent loop and holds the built-in
+// tools they can equip.
 package agent
 
 import (
 	"context"
-	"io"
+	"encoding/json"
 	"time"
 
-	"github.com/cloudwego/eino/components/tool"
-	toolutils "github.com/cloudwego/eino/components/tool/utils"
-	"github.com/cloudwego/eino/compose"
-	"github.com/cloudwego/eino/flow/agent/react"
-	"github.com/cloudwego/eino/schema"
-
-	"github.com/shakfu/margo/pkg/margo"
+	"github.com/shakfu/gilda/tool"
 )
 
-// Chat runs a single non-streaming completion through the Eino adapter.
-// Useful as a smoke test that the adapter wires correctly.
-func Chat(ctx context.Context, c margo.Client, defaults margo.Request, input []*schema.Message) (*schema.Message, error) {
-	a := NewAdapter(c, defaults)
-	return a.Generate(ctx, input)
-}
-
-// ChatStream runs a streaming completion through the Eino adapter and returns
-// the concatenated final message. The intermediate stream is consumed
-// internally; callers wanting per-chunk delivery should use the Adapter
-// directly and read from its StreamReader.
-func ChatStream(ctx context.Context, c margo.Client, defaults margo.Request, input []*schema.Message) (*schema.Message, error) {
-	a := NewAdapter(c, defaults)
-	reader, err := a.Stream(ctx, input)
-	if err != nil {
-		return nil, err
-	}
-	defer reader.Close()
-
-	var chunks []*schema.Message
-	for {
-		chunk, err := reader.Recv()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		chunks = append(chunks, chunk)
-	}
-	if len(chunks) == 0 {
-		return &schema.Message{Role: schema.Assistant}, nil
-	}
-	if len(chunks) == 1 {
-		return chunks[0], nil
-	}
-	return schema.ConcatMessages(chunks)
-}
-
-// React runs a ReAct agent loop: the model is given the supplied tools and
-// may call them iteratively before producing a final message. Returns the
-// final assistant message.
-//
-// Provider support: requires a margo.Client whose provider implements tool
-// calling. All three first-party providers (anthropic, openai, openrouter)
-// qualify.
-func React(ctx context.Context, c margo.Client, defaults margo.Request, tools []tool.BaseTool, input []*schema.Message) (*schema.Message, error) {
-	adapter := NewAdapter(c, defaults)
-	agent, err := react.NewAgent(ctx, &react.AgentConfig{
-		ToolCallingModel: adapter,
-		ToolsConfig:      compose.ToolsNodeConfig{Tools: tools},
-	})
-	if err != nil {
-		return nil, err
-	}
-	return agent.Generate(ctx, input)
-}
-
-// CurrentTimeTool is a trivial built-in tool that returns the current time
-// in RFC3339 format. Useful as a proof-of-life when wiring up a ReAct agent.
-func CurrentTimeTool() tool.InvokableTool {
-	type args struct {
-		// Timezone is an optional IANA timezone name (e.g. "America/Los_Angeles").
-		// Defaults to UTC when empty.
-		Timezone string `json:"timezone,omitempty" jsonschema:"description=Optional IANA timezone name; defaults to UTC"`
-	}
-	t, err := toolutils.InferTool(
-		"current_time",
-		"Returns the current wall-clock time as an RFC3339 string. Call this when the user asks what time it is or needs the current date.",
-		func(ctx context.Context, in args) (string, error) {
-			loc := time.UTC
-			if in.Timezone != "" {
-				l, err := time.LoadLocation(in.Timezone)
-				if err != nil {
-					return "", err
-				}
-				loc = l
+// textTool builds a tool whose arguments decode into T and whose result is text. A Def that
+// fails tool.New is a programmer error in a fixed definition, so it panics.
+func textTool[T any](d tool.Def, run func(context.Context, T) (string, error)) tool.Tool {
+	d.Run = func(ctx context.Context, args json.RawMessage) (tool.Result, error) {
+		var in T
+		if len(args) > 0 {
+			if err := json.Unmarshal(args, &in); err != nil {
+				return tool.Result{}, err
 			}
-			return time.Now().In(loc).Format(time.RFC3339), nil
-		},
-	)
+		}
+		out, err := run(ctx, in)
+		return tool.Result{Output: out}, err
+	}
+	t, err := tool.New(d)
 	if err != nil {
-		// InferTool only fails on bad reflection of the args type, which is a
-		// programmer error in this fixed definition — panic at init.
 		panic(err)
 	}
 	return t
+}
+
+// object is the JSON Schema of an object with the given properties.
+func object(props map[string]any, required ...string) map[string]any {
+	s := map[string]any{"type": "object", "properties": props}
+	if len(required) > 0 {
+		s["required"] = required
+	}
+	return s
+}
+
+func prop(typ, desc string) map[string]any {
+	return map[string]any{"type": typ, "description": desc}
+}
+
+// CurrentTimeTool returns the current time in RFC3339 format.
+func CurrentTimeTool() tool.Tool {
+	type args struct {
+		Timezone string `json:"timezone"`
+	}
+	return textTool(tool.Def{
+		Name:        "current_time",
+		Description: "Returns the current wall-clock time as an RFC3339 string. Call this when the user asks what time it is or needs the current date.",
+		Schema:      object(map[string]any{"timezone": prop("string", "Optional IANA timezone name; defaults to UTC")}),
+		ReadOnly:    true,
+	}, func(_ context.Context, in args) (string, error) {
+		loc := time.UTC
+		if in.Timezone != "" {
+			l, err := time.LoadLocation(in.Timezone)
+			if err != nil {
+				return "", err
+			}
+			loc = l
+		}
+		return time.Now().In(loc).Format(time.RFC3339), nil
+	})
 }

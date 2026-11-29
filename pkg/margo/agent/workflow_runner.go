@@ -3,110 +3,83 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strings"
 
-	"github.com/cloudwego/eino/adk"
-	"github.com/cloudwego/eino/components/tool"
-	"github.com/cloudwego/eino/schema"
+	loop "github.com/shakfu/gilda/agent"
+	"github.com/shakfu/gilda/llm"
+	"github.com/shakfu/gilda/tool"
 
 	"github.com/shakfu/margo/pkg/margo"
 )
 
-// WorkflowRunner runs a fixed three-stage sequential pipeline:
-// **drafter → critic → refiner**. Each stage is a separate
-// `adk.ChatModelAgent` with its own system prompt; the kit's
-// `adk.NewSequentialAgent` feeds each stage's output forward as part
-// of the running conversation, so the critic sees the drafter's
-// output and the refiner sees both.
+// WorkflowRunner runs a fixed three-stage pipeline: drafter, critic, refiner. Each stage is
+// its own gilda agent with its own system prompt. Only the drafter gets tools.
 //
-// The three default prompts are domain-neutral (draft → critique →
-// polish). When §8.3 lands, this runner will be re-pointed at a
-// user-configurable sub-agent chain sourced from the workspace
-// settings — the structure here (assemble N ChatModelAgents around a
-// shared Adapter, hand them to NewSequentialAgent) won't change.
+// A later stage gets the earlier stages' output as text in its prompt, not as their
+// transcript: the drafter's tool calls and results, its draft, and the critique. The draft
+// and critique show as thinking; the refiner's version is the reply's text. A stage's
+// reasoning payload is tied to the system prompt it was produced under, and replaying it
+// under another invalidates it.
 //
-// Registered as RunnerWorkflow ("workflow"); backs the
-// `/agent-workflow <task>` slash command. The AgentEvent → StepEvent
-// bridge is shared with the React and Plan-Execute runners; tool
-// calls inside any stage surface as the same StepToolCall /
-// StepToolResult / StepToolStream the UI already renders.
+// Registered as RunnerWorkflow ("workflow"); backs `/agent-workflow <task>`.
 type WorkflowRunner struct{}
 
 const (
 	workflowDrafterPrompt = `You are the **drafter** in a three-stage writing pipeline. Produce a thorough initial response to the user's request — focus on substance and completeness rather than polish. The next stages will critique and refine your draft, so leave room for that work: don't apologise for being unfinished, just write directly. If tools are available and relevant, use them to ground the draft in real information.`
 
-	workflowCriticPrompt = `You are the **critic** in a three-stage writing pipeline. The drafter's initial response is in the conversation above. Review it for: clarity, accuracy, completeness, structure, and tone. Output a concise bulleted critique (3-7 points). Do not rewrite the draft. Do not call tools — your job is judgement, not research. If the draft is genuinely strong, say so plainly rather than inventing nitpicks.`
+	workflowCriticPrompt = `You are the **critic** in a three-stage writing pipeline. The user's message ends with the drafter's initial response, under "Draft:". Review it for: clarity, accuracy, completeness, structure, and tone. Output a concise bulleted critique (3-7 points), starting with the first bullet: no title or heading, since the critique is already labelled. Do not rewrite the draft. Do not call tools — your job is judgement, not research. If the draft is genuinely strong, say so plainly rather than inventing nitpicks.`
 
-	workflowRefinerPrompt = `You are the **refiner** in a three-stage writing pipeline. The conversation above contains: (1) the user's original request, (2) the drafter's initial response, (3) the critic's review. Produce the **final** polished response that incorporates the critic's feedback. Output only the polished result — no preamble explaining what you changed.`
+	workflowRefinerPrompt = `You are the **refiner** in a three-stage writing pipeline. The user's message contains: (1) the original request, (2) the drafter's initial response, under "Draft:", (3) the critic's review, under "Critique:". Produce the **final** polished response that incorporates the critic's feedback. Output only the polished result — no preamble explaining what you changed.`
 )
 
-func (WorkflowRunner) Run(
-	ctx context.Context,
-	c margo.Client,
-	defaults margo.Request,
-	tools []tool.BaseTool,
-	input []*schema.Message,
-	attachments []margo.Part,
-	gate PermissionGate,
-	emit func(StepEvent),
-) error {
-	run := prepareRun(ctx, c, defaults, attachments, gate, emit)
-
-	stages := []struct {
-		name        string
-		description string
-		instruction string
-		tools       []tool.BaseTool
-	}{
-		{
-			name:        "drafter",
-			description: "Produces an initial draft response.",
-			instruction: workflowDrafterPrompt,
-			// Drafter gets the full tool palette — research and
-			// retrieval are most useful at the first pass.
-			tools: tools,
-		},
-		{
-			name:        "critic",
-			description: "Reviews the drafter's output and surfaces a critique.",
-			instruction: workflowCriticPrompt,
-			// Critic gets no tools — its system prompt forbids
-			// tool calls, and removing them from the palette
-			// prevents the model from being tempted.
-			tools: nil,
-		},
-		{
-			name:        "refiner",
-			description: "Produces the final polished response.",
-			instruction: workflowRefinerPrompt,
-			// Refiner gets no tools — by this stage the draft is
-			// in hand and the work is presentation, not research.
-			tools: nil,
-		},
-	}
-
-	subAgents := make([]adk.Agent, 0, len(stages))
-	for _, st := range stages {
-		a, err := adk.NewChatModelAgent(run.ctx, &adk.ChatModelAgentConfig{
-			Name:        st.name,
-			Description: st.description,
-			Instruction: st.instruction,
-			Model:       run.adapter,
-			ToolsConfig: run.toolsConfig(st.tools),
-		})
-		if err != nil {
-			return fmt.Errorf("workflow: new %s agent: %w", st.name, err)
-		}
-		subAgents = append(subAgents, a)
-	}
-
-	entry, err := adk.NewSequentialAgent(run.ctx, &adk.SequentialAgentConfig{
-		Name:        "margo-workflow",
-		Description: "Three-stage drafter -> critic -> refiner writing pipeline.",
-		SubAgents:   subAgents,
-	})
+func (WorkflowRunner) Run(ctx context.Context, m Model, req margo.Request, tools []tool.Tool, gate PermissionGate, emit func(StepEvent)) error {
+	r, err := newRun(ctx, m, req, gate, emit)
 	if err != nil {
-		return fmt.Errorf("workflow: assemble sequential: %w", err)
+		return err
 	}
+	stage := func(prompt string, tools []tool.Tool, extra string, on func(loop.Event)) (*loop.Agent, string, error) {
+		a := r.agent(joinPrompts(r.req.System, prompt), tools)
+		a.History = r.history()
+		msg := r.prompt()
+		if extra != "" {
+			msg = withText(msg, extra)
+		}
+		res, err := a.RunMessage(r.ctx, msg, on)
+		return a, res.Text, err
+	}
+	// The draft and critique show as thinking: the refiner's version, the reply, restates them.
+	r.send(StepEvent{Kind: StepThinking, Text: "Draft:\n"})
+	drafter, draft, err := stage(workflowDrafterPrompt, tools, "", r.asThinking)
+	if err != nil {
+		return r.finish(err)
+	}
+	// The turns the drafter added after the prompt: its tool calls and their results.
+	draft = toolLog("drafter", drafter.History[len(r.req.Messages):]) + "Draft:\n\n" + draft
+	r.send(StepEvent{Kind: StepThinking, Text: "\n\nCritique:\n"})
+	_, critique, err := stage(workflowCriticPrompt, nil, draft, r.asThinking)
+	if err != nil {
+		return r.finish(err)
+	}
+	_, _, err = stage(workflowRefinerPrompt, nil, draft+"\n\nCritique:\n\n"+critique, r.forward)
+	return r.finish(err)
+}
 
-	return run.runADKAgent(entry, input)
+// toolLog renders the tool calls and results in msgs, made by who, as text for a later stage,
+// or "" when there are none.
+func toolLog(who string, msgs []llm.Message) string {
+	names := map[string]string{}
+	var b strings.Builder
+	for _, m := range msgs {
+		for _, c := range m.Calls {
+			names[c.ID] = c.Name
+			fmt.Fprintf(&b, "The %s called %s with %s.\n", who, c.Name, c.Arguments)
+		}
+		for _, res := range m.Results {
+			fmt.Fprintf(&b, "%s returned:\n%s\n\n", names[res.CallID], res.Content)
+		}
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return "Tool calls the " + who + " made:\n\n" + b.String() + "\n"
 }
