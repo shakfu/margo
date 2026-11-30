@@ -32,7 +32,7 @@ var identityHeaders = map[string]string{
 // Client is a margo.Client and margo.ModelLister backed by an llm.Provider.
 type Client struct {
 	p llm.Provider
-	// codec encodes the provider's Native payloads for margo.Native; nil keeps none.
+	// codec encodes the provider's Native payloads for margo.NativePayload; nil keeps none.
 	codec llm.NativeCodec
 	// list replaces p.Models when set, for a provider whose own list carries prices.
 	list func(context.Context) ([]margo.Model, error)
@@ -66,9 +66,9 @@ func OpenRouter(key string) *Client {
 	return c
 }
 
-// encode returns n as margo.Native, or nil when there is none or it cannot be encoded: the
+// encode returns n as margo.NativePayload, or nil when there is none or it cannot be encoded: the
 // turn then replays as text, losing only its reasoning.
-func (c *Client) encode(n *llm.Native) *margo.Native {
+func (c *Client) encode(n *llm.Native) *margo.NativePayload {
 	if n == nil || c.codec == nil {
 		return nil
 	}
@@ -76,12 +76,12 @@ func (c *Client) encode(n *llm.Native) *margo.Native {
 	if err != nil {
 		return nil
 	}
-	return &margo.Native{Provider: n.Provider, Model: n.Model, Data: data}
+	return &margo.NativePayload{Provider: n.Provider, Model: n.Model, Data: data}
 }
 
 // decode is encode's inverse. A payload from another provider, or one that fails to decode,
 // such as a front-end's stored copy gone corrupt, yields nil.
-func (c *Client) decode(n *margo.Native) *llm.Native {
+func (c *Client) decode(n *margo.NativePayload) *llm.Native {
 	if n == nil || c.codec == nil || n.Provider != c.Name() {
 		return nil
 	}

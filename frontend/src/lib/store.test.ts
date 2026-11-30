@@ -235,8 +235,8 @@ describe('per-provider model memory', () => {
 describe('remembered model survives a restart', () => {
   const persistedAfterPickingLuna = {
     provider: 'openai',
-    // Session-scoped picks in the Default workspace never reach this
-    // field, so it still holds whatever was last written globally.
+    // Saved before Default picks reached this field, so it holds
+    // whatever was last written globally.
     model: 'gpt-5.4-nano',
     lastModelByProvider: { openai: 'gpt-5.6-luna' },
     workspaces: [{ id: DEFAULT_WORKSPACE_ID, name: 'Default', createdAt: 0, updatedAt: 0 }],
@@ -310,5 +310,50 @@ describe('remembered model survives a restart', () => {
     expect(
       store.modelToRestore('openai', catalog, get(store.settings).lastModelByProvider, 'gpt-5.4-nano'),
     ).toBe('gpt-5.5-pro');
+  });
+});
+
+// Default-workspace sidebar picks of provider and model persist; the
+// other overridable keys stay session-scoped.
+describe('Default workspace provider/model picks persist', () => {
+  test('a pick survives a restart', async () => {
+    let store = await freshStore();
+    const { get } = await import('svelte/store');
+    store.setEffectiveOverride('provider', 'anthropic');
+    store.setEffectiveOverride('model', 'claude-opus-5-5');
+
+    store = await freshStore();
+    expect(get(store.settings).provider).toBe('anthropic');
+    expect(get(store.effectiveSettings).model).toBe('claude-opus-5-5');
+  });
+
+  test('a stale session override cannot shadow the pick', async () => {
+    const store = await freshStore();
+    const { get } = await import('svelte/store');
+    store.sessionOverrides.set({ model: 'old-model' });
+    store.setEffectiveOverride('model', 'new-model');
+    expect(get(store.sessionOverrides)).toEqual({});
+    expect(get(store.effectiveSettings).model).toBe('new-model');
+  });
+
+  test('other keys stay session-scoped', async () => {
+    let store = await freshStore();
+    const { get } = await import('svelte/store');
+    store.setEffectiveOverride('system', 'scratch prompt');
+    expect(get(store.effectiveSettings).system).toBe('scratch prompt');
+    expect(get(store.settings).system).toBe('');
+
+    store = await freshStore();
+    expect(get(store.effectiveSettings).system).toBe('');
+  });
+
+  test('a named workspace keeps its own override, not the global', async () => {
+    const store = await freshStore();
+    const { get } = await import('svelte/store');
+    const id = store.addWorkspace('W');
+    store.setActiveWorkspace(id);
+    store.setEffectiveOverride('model', 'ws-model');
+    expect(get(store.settings).model).toBe('');
+    expect(get(store.effectiveSettings).model).toBe('ws-model');
   });
 });

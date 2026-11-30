@@ -125,7 +125,7 @@ Flags: `-provider`, `-model`, `-prompt`, `-system`, `-stream`, `-list`, `-refres
 
 - **Knowledge / RAG.** Index files or folders into a per-workspace vector store (chromem-go, in-process). The agent retrieves through `search_knowledge` and the UI renders citation cards.
 
-- **Workspaces.** Per-workspace chats, tool palettes, settings overrides, personas, and knowledge index. Note the two scopes: in a named workspace, right-pane settings changes persist with that workspace; in the **Default** workspace they are session-scoped and reset on restart, since Default is a scratch layer over your global defaults. Cmd+, edits the durable global values. The model is the exception — it is remembered per provider and re-applied on launch regardless of scope.
+- **Workspaces.** Per-workspace chats, tool palettes, settings overrides, personas, and knowledge index. Note the two scopes: in a named workspace, right-pane settings changes persist with that workspace; in the **Default** workspace they are session-scoped and reset on restart, since Default is a scratch layer over your global defaults. Cmd+, edits the durable global values. Provider and model are the exception: in Default, picking either sets the global value, so it survives a restart.
 
 - **Personas.** A named voice (system prompt) per chat, from a builtin catalog plus your own.
 

@@ -613,7 +613,7 @@ The concrete gap: the `$effect` in `App.svelte` that re-applies the remembered m
 
 #### 11.2 Default-workspace overrides are session-scoped
 
-`setEffectiveOverride` routes changes in the Default workspace to `sessionOverrides`, which is wiped on restart; named workspaces persist theirs. Model got a restore step in 0.2.0 (§11.1's cousin — it reads `lastModelByProvider` on launch), so a model choice survives. Temperature, system prompt, maxTokens, topP, stop sequences and the thinking toggle still do not.
+`setEffectiveOverride` routes changes in the Default workspace to `sessionOverrides`, which is wiped on restart; named workspaces persist theirs. Model got a restore step in 0.2.0 (§11.1's cousin — it reads `lastModelByProvider` on launch). Default provider and model picks now write global settings (CHANGELOG, Unreleased). Temperature, system prompt, maxTokens, topP, stop sequences and the thinking toggle still do not persist.
 
 Three shapes:
 

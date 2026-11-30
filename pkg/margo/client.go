@@ -89,16 +89,16 @@ type Message struct {
 	ToolCallID string
 	// Native is the provider's own record of an assistant message, replayed to the model
 	// that produced it so its reasoning carries over.
-	Native *Native
+	Native *NativePayload
 }
 
-// Native is a provider's encoded assistant message: Anthropic thinking blocks with
+// NativePayload is a provider's encoded assistant message: Anthropic thinking blocks with
 // signatures, OpenAI encrypted reasoning, or OpenRouter reasoning_details. Data is opaque
 // outside the provider that wrote it, and a front-end stores it as given.
-type Native struct {
+type NativePayload struct {
 	Provider string          `json:"provider"`
 	Model    string          `json:"model"`
-	Data     json.RawMessage `json:"data"`
+	Data     json.RawMessage `json:"data" ts_type:"unknown"`
 }
 
 // Thinking configures extended-thinking / reasoning where the provider
@@ -156,7 +156,7 @@ type Response struct {
 	ToolCalls []ToolCall
 	Usage     Usage
 	// Native is nil when the provider kept no payload, or could not encode it.
-	Native *Native
+	Native *NativePayload
 }
 
 // ChunkKind classifies the payload of a streaming Chunk.
@@ -182,7 +182,7 @@ type Chunk struct {
 	ToolCall *ToolCall
 	Usage    *Usage
 	// Native rides on the final Usage chunk; see Response.Native.
-	Native *Native
+	Native *NativePayload
 	Err    error
 }
 

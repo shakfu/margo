@@ -61,11 +61,11 @@ export const activeWorkspace = derived(
 
 // sessionOverrides is the in-memory override layer used while the
 // Default workspace is active. Edits made to settings inputs in the
-// right sidebar (Provider/Model/System/Sampling/Thinking) write here
-// instead of mutating global Settings. Cleared on app reload — that
-// "transient" property is the user-visible signal that you're in
-// experiment mode. Non-Default workspaces ignore this layer entirely
-// and use Workspace.overrides on disk. (Workspace UX flip.)
+// right sidebar (System/Sampling/Thinking) write here instead of
+// mutating global Settings; Provider/Model go to global Settings.
+// Cleared on app reload; the UI does not indicate this. Non-Default
+// workspaces ignore this layer entirely and use Workspace.overrides on
+// disk. (Workspace UX flip.)
 export const sessionOverrides = writable<WorkspaceOverrides>({});
 
 // effectiveSettings projects per-scope overrides onto the global

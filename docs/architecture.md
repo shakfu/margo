@@ -54,7 +54,7 @@ Tests: `models_test.go`, `docs_test.go`.
 
 - `Stream` returns text and thinking deltas, then one `ChunkToolCall` per call, then a usage chunk. `Complete` collects it.
 
-- `margo.Native` carries an assistant turn's provider payload, encoded by the adapter's `llm.NativeCodec`. It rides on the usage chunk, through `core.Message` to the front-end, and back; `decode` drops one from another provider or one that fails to decode.
+- `margo.NativePayload` carries an assistant turn's provider payload, encoded by the adapter's `llm.NativeCodec`. It rides on the usage chunk, through `core.Message` to the front-end, and back; `decode` drops one from another provider or one that fails to decode.
 
 - OpenRouter's `ListModels` reads its public list for prices, which `llm.Model` does not carry.
 - Anthropic and OpenAI clients implement `margo.PriceLister` from the same list. `CatalogCache.Refresh` uses it only for price fields `models.json` leaves unset.

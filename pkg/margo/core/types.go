@@ -35,7 +35,7 @@ type Message struct {
 	Content string `json:"content"`
 	// Native is an assistant turn's provider payload, from the Done event or Response that
 	// produced it. A front-end stores it opaquely and sends it back with the turn.
-	Native *margo.Native `json:"native,omitempty"`
+	Native *margo.NativePayload `json:"native,omitempty"`
 }
 
 // Attachment is a binary payload accompanying the most recent user-role
@@ -76,7 +76,7 @@ type Response struct {
 	Thinking string        `json:"thinking"`
 	Model    string        `json:"model"`
 	Usage    Usage         `json:"usage"`
-	Native   *margo.Native `json:"native,omitempty"`
+	Native   *margo.NativePayload `json:"native,omitempty"`
 }
 
 // EventKind discriminates Event variants emitted by Session.Stream and
@@ -130,7 +130,7 @@ type Event struct {
 	Usage *Usage
 
 	// Native is set on a plain chat's Done event; see Message.Native.
-	Native *margo.Native
+	Native *margo.NativePayload
 
 	// Err carries a structured error on EventError. When nil but Kind
 	// is EventError, Text holds the error message instead.

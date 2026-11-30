@@ -314,7 +314,7 @@ func (s *Session) Stream(ctx context.Context, id string, req ChatRequest) (<-cha
 		defer s.releaseCancel(id)
 
 		var lastUsage *margo.Usage
-		var native *margo.Native
+		var native *margo.NativePayload
 		for chunk := range in {
 			if chunk.Err != nil {
 				out <- Event{Kind: EventError, Err: chunk.Err, Text: chunk.Err.Error()}

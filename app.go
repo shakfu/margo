@@ -116,7 +116,7 @@ func (a *App) RefreshModels(provider string) ([]string, error) {
 type ChatMessage struct {
 	Role    string        `json:"role"`
 	Content string        `json:"content"`
-	Native  *margo.Native `json:"native,omitempty"`
+	Native  *margo.NativePayload `json:"native,omitempty"`
 }
 
 // AttachmentInput carries an inline image/document attachment from the
@@ -163,7 +163,7 @@ type StreamUsage struct {
 // StreamDoneEvent is the payload for `margo:stream:<id>:done`.
 type StreamDoneEvent struct {
 	Usage  *StreamUsage  `json:"usage"`
-	Native *margo.Native `json:"native,omitempty"`
+	Native *margo.NativePayload `json:"native,omitempty"`
 }
 
 // ChatResponse is the non-streaming completion result.
@@ -172,7 +172,7 @@ type ChatResponse struct {
 	Thinking string        `json:"thinking"`
 	Model    string        `json:"model"`
 	Usage    StreamUsage   `json:"usage"`
-	Native   *margo.Native `json:"native,omitempty"`
+	Native   *margo.NativePayload `json:"native,omitempty"`
 }
 
 // ToolMetadata is the JSON-tagged Wails view of core.ToolMetadata.

@@ -223,7 +223,7 @@ export namespace main {
 	export class ChatMessage {
 	    role: string;
 	    content: string;
-	    native?: margo.Native;
+	    native?: margo.NativePayload;
 	
 	    static createFrom(source: any = {}) {
 	        return new ChatMessage(source);
@@ -233,7 +233,7 @@ export namespace main {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.role = source["role"];
 	        this.content = source["content"];
-	        this.native = this.convertValues(source["native"], margo.Native);
+	        this.native = this.convertValues(source["native"], margo.NativePayload);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -307,7 +307,7 @@ export namespace main {
 	    thinking: string;
 	    model: string;
 	    usage: StreamUsage;
-	    native?: margo.Native;
+	    native?: margo.NativePayload;
 	
 	    static createFrom(source: any = {}) {
 	        return new ChatResponse(source);
@@ -319,7 +319,7 @@ export namespace main {
 	        this.thinking = source["thinking"];
 	        this.model = source["model"];
 	        this.usage = this.convertValues(source["usage"], StreamUsage);
-	        this.native = this.convertValues(source["native"], margo.Native);
+	        this.native = this.convertValues(source["native"], margo.NativePayload);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -371,13 +371,13 @@ export namespace main {
 
 export namespace margo {
 	
-	export class Native {
+	export class NativePayload {
 	    provider: string;
 	    model: string;
-	    data: number[];
+	    data: unknown;
 	
 	    static createFrom(source: any = {}) {
-	        return new Native(source);
+	        return new NativePayload(source);
 	    }
 	
 	    constructor(source: any = {}) {

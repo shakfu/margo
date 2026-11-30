@@ -624,7 +624,7 @@ func TestStreamSurvivesImmediateCancel(t *testing.T) {
 // A turn's provider payload reaches the Done event and the Response, and comes back in on the
 // assistant message of the next request.
 func TestNativePayloadRoundTrips(t *testing.T) {
-	native := &margo.Native{Provider: "anthropic", Model: "m", Data: []byte(`{"role":"assistant"}`)}
+	native := &margo.NativePayload{Provider: "anthropic", Model: "m", Data: []byte(`{"role":"assistant"}`)}
 	c := &scriptedClient{name: "anthropic",
 		chunks: []margo.Chunk{{Kind: margo.ChunkText, Text: "hi"}, {Usage: &margo.Usage{}, Native: native}},
 		resp:   margo.Response{Text: "hi", Native: native},

@@ -251,11 +251,11 @@ func TestNativeReasoningRoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var native margo.Native
+	var native margo.NativePayload
 	if err := json.Unmarshal(stored, &native); err != nil {
 		t.Fatal(err)
 	}
-	send := func(n *margo.Native) map[string]any {
+	send := func(n *margo.NativePayload) map[string]any {
 		t.Helper()
 		history := []margo.Message{user, {Role: margo.RoleAssistant, Content: resp.Text, Native: n}, {Role: margo.RoleUser, Content: "and 3+3?"}}
 		if _, err := c.Complete(context.Background(), margo.Request{Model: "claude-x", Messages: history}); err != nil {
@@ -271,7 +271,7 @@ func TestNativeReasoningRoundTrips(t *testing.T) {
 	foreign.Provider = "openai"
 	corrupt := native
 	corrupt.Data = json.RawMessage(`{"role":"user"}`)
-	for name, n := range map[string]*margo.Native{"foreign": &foreign, "corrupt": &corrupt} {
+	for name, n := range map[string]*margo.NativePayload{"foreign": &foreign, "corrupt": &corrupt} {
 		b := send(n)
 		if llmtest.Get(b, "messages", 1, "content", 0, "type") != "text" || llmtest.Get(b, "messages", 1, "content", 0, "text") != "four" {
 			t.Errorf("%s: %v", name, llmtest.Get(b, "messages", 1))

@@ -17,8 +17,8 @@ import { WORKSPACE_TEMPLATES } from './builtins';
 
 // setEffectiveOverride writes an override for whichever workspace is
 // active, routing to the session-scoped store for Default (whose
-// overrides are deliberately not persisted) and to the persisted
-// per-workspace table for everything else. Used by the workspace-mode
+// overrides are not persisted, except provider and model) and to the
+// persisted per-workspace table for everything else. Used by the workspace-mode
 // SettingsPanel.
 export function setEffectiveOverride<K extends keyof WorkspaceOverrides>(
   key: K,
@@ -26,6 +26,17 @@ export function setEffectiveOverride<K extends keyof WorkspaceOverrides>(
 ) {
   const wsId = activeWorkspaceIdNow();
   if (wsId === DEFAULT_WORKSPACE_ID) {
+    // Provider and model go to global settings so they survive a restart.
+    // Drop any session override so it cannot shadow the global value.
+    if ((key === 'provider' || key === 'model') && value !== undefined) {
+      settings.update(s => ({ ...s, [key]: value }));
+      sessionOverrides.update(o => {
+        const next = { ...o };
+        delete next[key];
+        return next;
+      });
+      return;
+    }
     sessionOverrides.update(o => {
       const next = { ...o };
       if (value === undefined) delete next[key];

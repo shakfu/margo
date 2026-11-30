@@ -11,6 +11,9 @@ TUI_BIN    := $(BUILD_DIR)/margo-tui
 
 WAILS      := wails
 
+# `go install` puts wails in $(go env GOPATH)/bin, which is often not on PATH.
+export PATH := $(PATH):$(shell go env GOPATH)/bin
+
 # Ubuntu 24.04+ ships only webkit2gtk-4.1; wails v2 links 4.0 unless
 # built with this tag.
 WAILS_TAGS := $(shell pkg-config --exists webkit2gtk-4.1 2>/dev/null && echo -tags webkit2_41)

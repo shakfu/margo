@@ -84,7 +84,7 @@ Settings overrides have two scopes, which is worth knowing before you wonder why
 
 - In the **Default** workspace, the same changes are session-scoped. Default is treated as a scratch layer over your global defaults, so a temperature or system-prompt tweak there lasts until you quit. Use the Cmd+, dialog to change the durable global value.
 
-The model is the exception to that rule. It is recorded per provider and re-applied when the app starts, so a model choice survives a restart in either scope, and switching provider and back restores what you last used with it.
+Provider and model are the exception. In Default, picking either sets the global value, so it survives a restart. The model is also recorded per provider, so switching provider and back restores what you last used with it.
 
 Personas may be **global** (visible in every workspace) or **workspace-scoped** (visible only when that workspace is active). Built-in personas are always global.
 
