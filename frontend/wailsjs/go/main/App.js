@@ -38,6 +38,10 @@ export function LoadAttachment(arg1) {
   return window['go']['main']['App']['LoadAttachment'](arg1);
 }
 
+export function MCPConfigPath() {
+  return window['go']['main']['App']['MCPConfigPath']();
+}
+
 export function MCPServers() {
   return window['go']['main']['App']['MCPServers']();
 }

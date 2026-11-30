@@ -95,11 +95,9 @@
 
   // Re-apply the remembered model once the provider's catalog is known.
   //
-  // Recording the pick is not enough: in the Default workspace model
-  // changes are session-scoped by design, so they never reach persisted
-  // settings, and the only other reader was a repair branch that fires
-  // solely when the current model has vanished from the catalog. The
-  // result was a memory written on every pick and read on none.
+  // Default-workspace picks now reach saved settings, but this still
+  // corrects a saved model that lags lastModelByProvider, e.g. one
+  // written before that change. Tested in App.test.ts.
   //
   // Latched per provider so this runs once when the catalog arrives and
   // never contends with a later in-session pick — and a pick updates the

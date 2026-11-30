@@ -442,6 +442,16 @@ func (a *App) PickWorkspaceDir() (string, error) {
 	})
 }
 
+// MCPConfigPath returns the mcp.json path margo loads at startup, or "" if
+// the user config directory cannot be resolved.
+func (a *App) MCPConfigPath() string {
+	path, err := mcp.DefaultConfigPath()
+	if err != nil {
+		return ""
+	}
+	return path
+}
+
 // OutputDir returns the absolute path to margo's stable output directory.
 func (a *App) OutputDir() string {
 	dir, err := agent.DefaultOutputDir()

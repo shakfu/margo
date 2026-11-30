@@ -609,6 +609,8 @@ The concrete gap: the `$effect` in `App.svelte` that re-applies the remembered m
 
 **Why P1:** every other item here is cosmetic or environmental. This one is a class of bug that has already shipped once.
 
+**Status:** the restore gap is closed. `src/App.test.ts` mounts `App` with stubbed Wails bindings and checks the restore. Svelte's own `mount()` was enough; `@testing-library/svelte` was not needed. `SettingsPanel.test.ts` already used it. Components other than `App` and `SettingsPanel` remain untested.
+
 ### P2 — worth doing, no urgency
 
 #### 11.2 Default-workspace overrides are session-scoped

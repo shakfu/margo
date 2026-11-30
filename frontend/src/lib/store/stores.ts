@@ -63,7 +63,7 @@ export const activeWorkspace = derived(
 // Default workspace is active. Edits made to settings inputs in the
 // right sidebar (System/Sampling/Thinking) write here instead of
 // mutating global Settings; Provider/Model go to global Settings.
-// Cleared on app reload; the UI does not indicate this. Non-Default
+// Cleared on app reload; the Models tab says so. Non-Default
 // workspaces ignore this layer entirely and use Workspace.overrides on
 // disk. (Workspace UX flip.)
 export const sessionOverrides = writable<WorkspaceOverrides>({});

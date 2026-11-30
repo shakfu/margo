@@ -15,7 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- In the Default workspace, picking a provider or model in the right pane sets the global value, so it survives a restart. Before, the provider pick was session-scoped and reset on launch, and the remembered model was restored only for the global provider. Saving these two over all of Default's overrides keeps system prompt, sampling and thinking as a scratch layer.
+- In the Default workspace, picking a provider or model in the right pane sets the global value, so it survives a restart. Before, the provider pick was session-scoped and reset on launch, and the remembered model was restored only for the global provider. Saving these two over all of Default's overrides keeps system prompt, sampling and thinking as a scratch layer. The Models tab in Default now says which settings reset.
 - `models.json` drops 11 OpenAI models that OpenAI lists as shut down: o1, o1-pro, o3-mini, o4-mini, gpt-4-turbo-2024-04-09, gpt-4-0613, gpt-4o-2024-05-13 and four gpt-3.5 models. The live model list already left them out; they showed only before the first fetch or offline, where picking one failed.
 
 - Agent runs use gilda's agent loop instead of Eino's ADK, and Eino is no longer a dependency. The provider's reasoning payload now stays in the loop's history between tool calls. Eino's messages had no field for it, so a model that thinks before calling tools lost its reasoning after the first call. Agent runs also send the chat's prior turns with their reasoning payloads, the budget trim, and sampling settings, where before they sent text only. A tool result reaches the model whole up to 512 KB; gilda's 32 KB default would have cut a `web_fetch` page to an eighth. An agent run with no output cap leaves the provider's default, as plain chat does.
@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- The MCP servers section shows the real `mcp.json` path for the current OS. It showed the macOS path everywhere, though margo reads `~/.config/Margo/mcp.json` on Linux.
 - In an agent run, text the model writes after a tool call starts a new paragraph. It is a separate turn, but was appended directly to the text before the call, as in "fetch the page first.Based on the page". The break applies to reply text and thinking alike, and only after earlier model text of the same kind.
 
 - The cost estimate prices cached prompt tokens at the model's cache rates. Usage now reports cache-read and cache-write token counts, and `models.json` takes optional `costPerMTokCacheRead` and `costPerMTokCacheWrite`. Without them, cached tokens are priced at the input rate. Before, every input token was priced at the input rate. That overstated cache reads 10x and understated 5-minute cache writes, which Anthropic bills at 1.25x. `models.json` now lists cache-read rates for 18 OpenAI models, taken from OpenRouter's list, where input and output prices match OpenAI's. OpenAI cache reads cost 10% to 50% of the input rate, depending on the model.

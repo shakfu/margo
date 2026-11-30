@@ -19,7 +19,7 @@
   import TrustedToolsSection from './settings/TrustedToolsSection.svelte';
   import MCPServersSection from './settings/MCPServersSection.svelte';
   import GeneralSettings from './settings/GeneralSettings.svelte';
-  import { settings } from './store';
+  import { settings, DEFAULT_WORKSPACE_ID } from './store';
   import { tierAllows } from './tier';
 
   interface Props {
@@ -54,6 +54,9 @@
     elements: { root: tabsRoot, list: tabsList, trigger: tabsTrigger, content: tabsContent },
     states: { value: activeTab },
   } = createTabs({ defaultValue: 'models' });
+
+  // Default's sidebar edits, except provider and model, live in sessionOverrides.
+  let sessionScoped = $derived(mode === 'workspace' && $settings.activeWorkspaceId === DEFAULT_WORKSPACE_ID);
 
   let showMcp = $derived(mode === 'workspace' && tierAllows($settings.uiTier, 'mcpServers'));
   // Entries stay visible at any tier: they skip the permission prompt, so
@@ -90,6 +93,12 @@
 
   <!-- Models tab -->
   <div use:melt={$tabsContent('models')}>
+    {#if sessionScoped}
+      <p class="px-3.5 pt-2.5 text-[0.72rem] text-fg-faint leading-snug">
+        Default workspace: system prompt, sampling and thinking reset on restart.
+        Provider and model are saved. Set lasting values in Margo &gt; Settings.
+      </p>
+    {/if}
     <ProviderSettings {providers} {models} {busy} {mode} {onModelsRefreshed} />
   </div>
 

@@ -23,6 +23,8 @@ export function KnowledgeSources(arg1:string):Promise<Array<core.KnowledgeSource
 
 export function LoadAttachment(arg1:string):Promise<string>;
 
+export function MCPConfigPath():Promise<string>;
+
 export function MCPServers():Promise<Array<main.MCPServerInfo>>;
 
 export function Models(arg1:string):Promise<Array<string>>;

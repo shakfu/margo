@@ -3,7 +3,7 @@ import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { get } from 'svelte/store';
 import SettingsPanel from './SettingsPanel.svelte';
-import { settings } from './store';
+import { settings, sessionOverrides, addWorkspace, setActiveWorkspace, DEFAULT_WORKSPACE_ID } from './store';
 
 vi.mock('../../wailsjs/go/main/App.js', () => new Proxy({}, {
   get: (_t, name) => (name === 'then' ? undefined : vi.fn(async () => [])),
@@ -12,8 +12,8 @@ vi.mock('../../wailsjs/go/main/App.js', () => new Proxy({}, {
 
 let panel: Record<string, unknown> | undefined;
 
-function render(mode: 'workspace' | 'global') {
-  panel = mount(SettingsPanel, { target: document.body, props: { mode } });
+function render(mode: 'workspace' | 'global', props: Record<string, unknown> = {}) {
+  panel = mount(SettingsPanel, { target: document.body, props: { mode, ...props } });
   flushSync();
 }
 const tabs = () => [...document.querySelectorAll('.tab-trigger')].map(t => t.textContent);
@@ -102,5 +102,49 @@ describe('SettingsPanel tier gates', () => {
     flushSync();
     expect(activeTab()).toBe('Models');
     expect(get(settings).uiTier).toBe('novice');
+  });
+});
+
+describe('Default workspace session note', () => {
+  const note = () => document.body.textContent?.includes('reset on restart');
+  afterEach(() => setActiveWorkspace(DEFAULT_WORKSPACE_ID));
+
+  test('shows in the Default sidebar', () => {
+    render('workspace');
+    expect(note()).toBe(true);
+  });
+
+  test('is absent from the global dialog', () => {
+    render('global');
+    expect(note()).toBe(false);
+  });
+
+  test('is absent in a named workspace', () => {
+    setActiveWorkspace(addWorkspace('W'));
+    render('workspace');
+    expect(note()).toBe(false);
+  });
+});
+
+describe('Default workspace provider pick', () => {
+  beforeEach(() => {
+    sessionOverrides.set({});
+    settings.update(s => ({ ...s, provider: 'openai', model: 'gpt-a', activeWorkspaceId: DEFAULT_WORKSPACE_ID }));
+    flushSync();
+  });
+
+  test('picking a provider in the sidebar sets the global value', () => {
+    render('workspace', { providers: ['openai', 'anthropic'], models: [] });
+    const trigger = document.querySelector<HTMLElement>('.select-trigger')!;
+    trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
+    trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    flushSync();
+    const option = [...document.querySelectorAll<HTMLElement>('.select-item')].find(o => o.textContent === 'anthropic')!;
+    expect(option).toBeTruthy();
+    option.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0 }));
+    option.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    flushSync();
+    expect(get(settings).provider).toBe('anthropic');
+    expect(get(sessionOverrides).provider).toBeUndefined();
   });
 });

@@ -13,7 +13,7 @@
   // for the current session).
   import { createCollapsible, melt } from '@melt-ui/svelte';
   import { onMount, untrack } from 'svelte';
-  import { MCPServers, AddMCPServer, RemoveMCPServer } from '../../../wailsjs/go/main/App.js';
+  import { MCPServers, AddMCPServer, RemoveMCPServer, MCPConfigPath } from '../../../wailsjs/go/main/App.js';
   import { settings } from '../store';
 
   // Mirror of main.MCPServerInfo from app.go. Inlining (rather than
@@ -64,7 +64,12 @@
     }
   }
 
-  onMount(refresh);
+  // Resolved by the backend: the location differs per OS.
+  let configPath = $state('mcp.json');
+  onMount(() => {
+    refresh();
+    MCPConfigPath().then(p => { if (p) configPath = p; }).catch(() => {});
+  });
 
   // Poll only while the section is expanded. The cleanup stops the
   // timer on collapse and on destroy.
@@ -144,7 +149,7 @@
   <div use:melt={$mcpContent} class="section-body">
     <p class="text-[0.78rem] text-fg-muted leading-snug mb-2">
       Subprocess MCP servers margo launched at startup. Edit
-      <code class="font-[family-name:var(--font-mono)] text-[0.72rem]">~/Library/Application Support/Margo/mcp.json</code>
+      <code class="font-[family-name:var(--font-mono)] text-[0.72rem] break-all">{configPath}</code>
       to make additions persist across restarts (Claude-Desktop-compatible). Each ready server's tools appear in
       the Tools section prefixed <code class="font-[family-name:var(--font-mono)] text-[0.72rem]">mcp:&lt;name&gt;:</code>.
       To limit a server to some workspaces, give it a
