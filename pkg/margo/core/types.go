@@ -72,10 +72,10 @@ type Usage struct {
 
 // Response is the non-streaming completion result.
 type Response struct {
-	Text     string        `json:"text"`
-	Thinking string        `json:"thinking"`
-	Model    string        `json:"model"`
-	Usage    Usage         `json:"usage"`
+	Text     string               `json:"text"`
+	Thinking string               `json:"thinking"`
+	Model    string               `json:"model"`
+	Usage    Usage                `json:"usage"`
 	Native   *margo.NativePayload `json:"native,omitempty"`
 }
 

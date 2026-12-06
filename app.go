@@ -114,8 +114,8 @@ func (a *App) RefreshModels(provider string) ([]string, error) {
 
 // ChatMessage mirrors core.Message for JSON binding to the frontend.
 type ChatMessage struct {
-	Role    string        `json:"role"`
-	Content string        `json:"content"`
+	Role    string               `json:"role"`
+	Content string               `json:"content"`
 	Native  *margo.NativePayload `json:"native,omitempty"`
 }
 
@@ -162,16 +162,16 @@ type StreamUsage struct {
 
 // StreamDoneEvent is the payload for `margo:stream:<id>:done`.
 type StreamDoneEvent struct {
-	Usage  *StreamUsage  `json:"usage"`
+	Usage  *StreamUsage         `json:"usage"`
 	Native *margo.NativePayload `json:"native,omitempty"`
 }
 
 // ChatResponse is the non-streaming completion result.
 type ChatResponse struct {
-	Text     string        `json:"text"`
-	Thinking string        `json:"thinking"`
-	Model    string        `json:"model"`
-	Usage    StreamUsage   `json:"usage"`
+	Text     string               `json:"text"`
+	Thinking string               `json:"thinking"`
+	Model    string               `json:"model"`
+	Usage    StreamUsage          `json:"usage"`
 	Native   *margo.NativePayload `json:"native,omitempty"`
 }
 
